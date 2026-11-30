@@ -22,9 +22,9 @@ El LLM aparece en dos puntos (entender el mensaje y contar el horario) y en ning
 | Validador de salida + LLM redactor | Redacta el horario en lenguaje natural y comprueba que el texto no invente nada                    | **Hecho** (`studyflow/`, probado con OpenAI) |
 | Persistencia (SQLite)       | Guarda por estudiante su plan, el horario vigente (con las sesiones que fijó), la orden que espera confirmación y la decisión pendiente; es una capa aparte del flujo | **Hecho** (`studyflow/persistencia.py`) |
 | API (FastAPI)               | Une todas las capas y las expone al front: crear el plan, chat, confirmación, mover e intercambiar bloques | **Hecho** (`studyflow/api.py`, `studyflow/servicio.py`) |
-| Interfaz                    | Página web sin login (prototipo en Figma)                                                                 | Prototipo aparte; el front irá en TypeScript |
+| Interfaz (front)            | Página web sin login: formulario de tres pasos, calendario semanal editable y asistente de chat           | **Hecho** (`front/`, React + TypeScript + Vite) |
 
-Cada capa se desarrolló y se probó por completo en su propio notebook, y su código ya está mudado al paquete `studyflow/` con sus pruebas en `tests/` (incluidas las del flujo completo, de punta a punta). Sobre ellas está la API (FastAPI), descrita en su propia sección. Falta el front.
+Cada capa se desarrolló y se probó por completo en su propio notebook, y su código ya está mudado al paquete `studyflow/` con sus pruebas en `tests/` (incluidas las del flujo completo, de punta a punta). Sobre ellas está la API (FastAPI) y, encima de la API, el front (`front/`), la interfaz que usa el estudiante. Ambos tienen su propia sección.
 
 Los notebooks se conservan a propósito: ahí está la explicación de cada decisión y sirven para experimentar. El código de `studyflow/` es la misma lógica con documentación mínima, así que el código está duplicado entre notebook y `.py`.
 
@@ -135,6 +135,32 @@ Las respuestas traen un `tipo` (`confirmacion`, `confirmar_reemplazo`, `aplicada
 
 **Pruebas:** `tests/test_servicio.py` (16) prueba la lógica con el MLP real, un predictor fijo y un LLM guionado; `tests/test_api.py` (9, más 1 con el LLM real) prueba las rutas con una base en memoria: identificación, límites, validaciones (422), reemplazo de plan, mover un bloque, intercambiar, chat con confirmación y los errores.
 
+### Interfaz (`front/`)
+
+Es la página que usa el estudiante, hecha con React, TypeScript y Vite (sin más dependencias que `react` y `react-dom`). No importa nada del código de Python: solo habla con la API por HTTP, y toda regla importante se valida en la API aunque el front la revise antes para avisar más rápido. No hay login: el identificador anónimo que crea `POST /estudiantes` se guarda en el navegador (`localStorage`) y viaja en `X-Estudiante-Id`.
+
+La página va en tres pasos:
+
+1. **Disponibilidad:** rango de fechas (hasta 30 días), días de estudio y una o varias franjas por día, con un botón para repetir la semana en las siguientes, el máximo de horas por día (opcional, entre 0,5 y 8) y la duración máxima de cada sesión.
+2. **Actividades:** nombre, fecha límite, horas estimadas (0,5 a 100), prioridad y dificultad. Antes de enviar, el front avisa de lo que el validador rechazaría (nombres repetidos, fechas ya pasadas, menos de 3 días con disponibilidad antes de la entrega, franjas traslapadas, horas fuera de rango); que las horas quepan lo decide la API.
+3. **Horario:** calendario semanal con una pieza por bloque, un color por actividad, indicadores de la semana (horas planificadas y día más cargado), los avisos de la API y, si algo quedó sin asignar, un acceso directo al asistente para resolverlo.
+
+**Cambios desde el calendario** (se aplican de una vez, después de una ventana de confirmación):
+
+- Arrastrar un bloque a otro día, o usar su menú *Mover a otro día u hora*.
+- Soltar un bloque encima de otro, o usar *Intercambiar con otra sesión*.
+- *No la hice*, solo en las sesiones que ya empezaron.
+
+Lo que el estudiante mueve o intercambia queda fijado y la replanificación no lo toca. El front solo ofrece los lugares donde el bloque cabe (disponibilidad, fecha límite, no traslaparse con otras sesiones) y explica por qué no cabe donde no; igual la API valida de nuevo.
+
+**Asistente:** un chat lateral, con botón flotante, que manda el mensaje a `POST /mensaje` (máximo 500 caracteres). Lo que el LLM entiende se muestra como una confirmación con *Aplicar* y *Descartar*, y cuando lo pedido no cabe aparecen las tres opciones de la decisión pendiente (abrir más tiempo, recortar o cancelar). El horario contado por el redactor aparece en el chat al consultar, crear el plan o aplicar un cambio. Si el primer plan no cabe, no hay horario todavía: el asistente se abre solo con las opciones y el calendario aparece al resolverla.
+
+**Al recargar** la página, `GET /estado` devuelve el plan, el horario y la decisión pendiente. La orden que esperaba confirmación no la expone la API, así que el front guarda su texto en el navegador por 30 minutos. Si el servidor ya no conoce el identificador (404), el front lo borra, avisa y empieza de nuevo.
+
+**Dos clientes de la API** (`front/src/api/`): el real (`real.ts`), que es el que se usa por defecto, y uno simulado (`simulada.ts`) con `VITE_API_MODO=simulada`, para trabajar solo el diseño sin levantar el back.
+
+El front no tiene pruebas automáticas: `npm run build` revisa los tipos con TypeScript y genera el paquete. La correspondencia completa entre acciones de la interfaz y rutas, y la estructura de `src/`, están en `front/README.md`.
+
 ## La red neuronal (MLP)
 
 Se entrena con un dataset sintético: 3000 escenarios de 3 a 8 actividades con plazos de 3 a 30 días, filtrados con el validador y etiquetados por un "profesor" heurístico no lineal. La división 70/15/15 se hace por escenario para que no haya filtración entre conjuntos.
@@ -179,6 +205,7 @@ Los objetivos se cumplen con margen, pero la regresión lineal también los cump
 │   ├── api.py                           Rutas de FastAPI, límites de uso y CORS
 │   └── mlp.py                           Entradas del MLP y predicción con la red guardada
 ├── tests/                               Pruebas con pytest (ver la sección Pruebas)
+├── front/                               Interfaz web (React + TypeScript + Vite); estructura y rutas en front/README.md
 ├── notebooks/
 │   ├── StudyFlow_MLP.ipynb              Datos, decisiones, red y conclusiones
 │   ├── StudyFlow_CapaValidacion.ipynb   Pydantic, capacidad efectiva y validador de coherencia
@@ -224,6 +251,25 @@ uv run uvicorn studyflow.api:app --reload
 ```
 
 Queda en `http://localhost:8000`. En `http://localhost:8000/docs` FastAPI genera una página donde cada ruta tiene un botón **Try it out** para probarla sin escribir código: se crea un estudiante con `POST /estudiantes`, se copia su identificador en el campo `x-estudiante-id` de las demás rutas y se sigue desde `POST /plan`. La base es `studyflow.db` en la carpeta actual (cambiable con `STUDYFLOW_DB`) y se crea sola. Sin `OPENAI_API_KEY` todo funciona salvo el chat, y el redactor usa su plantilla. Corra un solo proceso (sin `--workers`): los límites de uso viven en memoria.
+
+### El front
+
+Requiere Node.js 18 o superior y npm. Con la API corriendo (sección anterior), en otra terminal:
+
+```bash
+cd front
+npm install
+npm run dev        # http://localhost:5173
+```
+
+Abrir `http://localhost:5173`. El puerto 5173 es el que la API acepta por defecto en `STUDYFLOW_CORS`; si el front se sirve desde otro origen, hay que agregarlo allí. Para apuntar a otra API o trabajar sin ella, copiar `front/.env.example` como `front/.env.local`:
+
+| Variable        | Para qué sirve                                                           |
+|-----------------|--------------------------------------------------------------------------|
+| `VITE_API_URL`  | Dirección de la API (por defecto `http://localhost:8000`)                |
+| `VITE_API_MODO` | `simulada` usa un cliente de mentira, sin API, solo para trabajar el diseño |
+
+`npm run build` revisa los tipos y genera `front/dist/`; `npm run preview` sirve ese resultado.
 
 Las pruebas del código en `studyflow/` se ejecutan con pytest (siguiente sección).
 
@@ -351,6 +397,4 @@ Qué tener presente:
 
 ## Tecnologías
 
-Python · Keras / TensorFlow · Pydantic · FastAPI · OpenAI API · SQLite · NumPy · pandas · SciPy · Matplotlib · Jupyter · uv
-
-Prevista para el siguiente paso: TypeScript (front).
+Python · Keras / TensorFlow · Pydantic · FastAPI · OpenAI API · SQLite · NumPy · pandas · SciPy · Matplotlib · Jupyter · uv · TypeScript · React · Vite
