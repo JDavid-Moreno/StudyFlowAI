@@ -91,7 +91,7 @@ El intérprete convierte el mensaje en una orden, pero una orden por sí sola no
   - `quitar_actividad` quita la actividad y sus sesiones, **sin mover las demás**.
   - `bloquear_dia` y `abrir_tiempo` quitan o suman disponibilidad en uno o varios días y replanifican.
   - `cambiar_limites` cambia el máximo diario y/o la duración de sesión.
-  - `mover_sesion` fija las sesiones del día de origen en el destino, a la hora pedida o en el primer hueco, y replanifica el resto; el día de origen queda abierto para todas las actividades. Con `hora_origen` mueve **solo un bloque**: el de esa actividad que incluye esa hora. Un **bloque** son las sesiones seguidas de la misma actividad en un mismo día, que el calendario muestra como una sola pieza. Se rechaza un destino que ya pasó, o el mismo día sin decir la hora.
+  - `mover_sesion` fija las sesiones del día de origen en el destino, a la hora pedida o en el primer hueco, y replanifica el resto; el día de origen queda abierto para todas las actividades. Con `hora_origen` mueve **solo un bloque**: el de esa actividad que incluye esa hora. Un **bloque** son las sesiones seguidas de la misma actividad en un mismo día, que el calendario muestra como una sola pieza. Cuando llegan a la vez `hora_origen` y `hora_inicio` (lo que manda el calendario al soltar un bloque a una hora), el bloque queda exactamente ahí, el día de origen queda libre y **no se replanifica nada más**; si ese lugar choca con otra sesión se rechaza en vez de empujarla. Si falta alguna de las dos horas, se replanifica el resto como se describió arriba. Se rechaza un destino que ya pasó, o el mismo día sin decir la hora.
   - `intercambiar_sesiones` cambia de lugar dos bloques de actividades distintas: cada uno empieza donde empezaba el otro y conserva su duración. Solo se pide desde el calendario, no por chat. Si los bloques duran distinto, el más largo solo cabe si el tiempo que ocupa de más está libre; si choca con otra sesión se rechaza. También se rechaza si algún bloque ya empezó, si un destino pasa de la fecha límite, se sale del tiempo disponible o supera el máximo diario, o si hay una decisión pendiente. Los dos bloques quedan fijados y nada más se mueve ni se replanifica.
   - Se rechaza, con un mensaje claro, lo que no tiene sentido (un nombre repetido, bloquear donde no había tiempo, mover a un día sin espacio o a una fecha posterior a la entrega) y entonces el plan queda igual.
 - **Reintento antes de declarar que no alcanza:** la asignación atiende las actividades en el orden de prioridad del MLP, y una prioritaria puede ocupar los primeros días y dejar sin espacio a otra que vence antes, aunque el validador diga que todo cabe. Antes de molestar al estudiante, la capa adelanta la actividad incompleta y reintenta; como último recurso ordena por fecha límite. En 283 planes aleatorios que el validador acepta, el orden del MLP solo dejaba algo incompleto en 5 (cerca del 2 %), y el reintento resolvió los 5. El resumen sigue mostrando la prioridad que dio el MLP.
@@ -101,7 +101,7 @@ El intérprete convierte el mensaje en una orden, pero una orden por sí sola no
   - **Recortar:** quita horas, en bloques de 30 min, a las actividades **no protegidas** que vencen hasta la fecha crítica, empezando por la de menor prioridad del MLP. Antes de confirmar, la API muestra el recorte exacto.
   - La decisión vence a los 30 minutos, igual que la orden pendiente, y la API la guarda en la tabla `decision_pendiente`.
 - **Qué devuelve:** un `ResultadoOrden` con su tipo (`aplicada`, `decision`, `pregunta`, `cancelada`, `rechazada` o `consulta`), el mensaje, el plan nuevo, el horario y los avisos. Todos los textos los escribe el código, nunca el LLM.
-- **Pruebas:** 44 en `tests/test_ordenes.py`, todas con el MLP real (43 salen de los pasos del notebook y una comprueba que el reintento resuelve siempre lo que deja incompleto el orden del MLP). Cubren las utilidades, la creación del plan, cada orden, la decisión pendiente y 60 secuencias aleatorias de 8 órdenes con el reloj avanzando (464 órdenes: 335 aplicadas, 118 rechazadas, 10 decisiones y 1 cancelación). Después de cada una se comprueba que el plan cumple todas las reglas y que el historial no se perdió, y que un rechazo no cambia nada. El notebook incluye un ejemplo completo paso a paso: bloquear de martes a viernes, no alcanzar, recortar protegiendo el parcial y mover sus sesiones al domingo.
+- **Pruebas:** 46 en `tests/test_ordenes.py`, todas con el MLP real (las que salen de los pasos del notebook, una que comprueba que el reintento resuelve siempre lo que deja incompleto el orden del MLP y una que comprueba que mover con hora de origen y de destino no replanifica). Cubren las utilidades, la creación del plan, cada orden, la decisión pendiente y 60 secuencias aleatorias de 8 órdenes con el reloj avanzando (464 órdenes: 335 aplicadas, 118 rechazadas, 10 decisiones y 1 cancelación). Después de cada una se comprueba que el plan cumple todas las reglas y que el historial no se perdió, y que un rechazo no cambia nada. El notebook incluye un ejemplo completo paso a paso: bloquear de martes a viernes, no alcanzar, recortar protegiendo el parcial y mover sus sesiones al domingo.
 
 ### API (`studyflow/api.py` y `studyflow/servicio.py`)
 
@@ -117,7 +117,7 @@ La API no tiene notebook: es la capa que junta las demás. `servicio.py` tiene l
 | `POST /plan`                  | Crea el plan desde el formulario. Si ya hay uno responde `confirmar_reemplazo` y solo lo reemplaza con `reemplazar: true` |
 | `POST /mensaje`               | Chat: el intérprete entiende la frase (1 a 500 caracteres) y devuelve una confirmación, una pregunta o una consulta |
 | `POST /confirmacion`          | El estudiante acepta o rechaza la orden que esperaba confirmación                                                    |
-| `POST /sesiones/mover`        | Mueve las sesiones de una actividad, o un solo bloque si se envía `hora_origen`. Las horas van en :00 o :30            |
+| `POST /sesiones/mover`        | Mueve las sesiones de una actividad, o un solo bloque si se envía `hora_origen`; con `hora_origen` y `hora_inicio` solo se mueve ese bloque y no se replanifica nada más. Las horas van en :00 o :30 |
 | `POST /sesiones/intercambiar` | Intercambia dos bloques por su día y hora de inicio                                                                   |
 | `POST /sesiones/no-hecha`     | El botón *no la hice*                                                                                                |
 
@@ -141,13 +141,13 @@ Es la página que usa el estudiante, hecha con React, TypeScript y Vite (sin má
 
 La página va en tres pasos:
 
-1. **Disponibilidad:** rango de fechas (hasta 30 días), días de estudio y una o varias franjas por día, con un botón para repetir la semana en las siguientes, el máximo de horas por día (opcional, entre 0,5 y 8) y la duración máxima de cada sesión.
+1. **Disponibilidad:** rango de fechas (hasta 30 días), días de estudio y una o varias franjas por día, con un botón para repetir la semana en las siguientes, la duración máxima de cada sesión y el máximo de horas por día (opcional, entre 0,5 y 8).
 2. **Actividades:** nombre, fecha límite, horas estimadas (0,5 a 100), prioridad y dificultad. Antes de enviar, el front avisa de lo que el validador rechazaría (nombres repetidos, fechas ya pasadas, menos de 3 días con disponibilidad antes de la entrega, franjas traslapadas, horas fuera de rango); que las horas quepan lo decide la API.
-3. **Horario:** calendario semanal con una pieza por bloque, un color por actividad, indicadores de la semana (horas planificadas y día más cargado), los avisos de la API y, si algo quedó sin asignar, un acceso directo al asistente para resolverlo.
+3. **Horario:** calendario semanal con una pieza por bloque, un color por actividad, botones *Anterior* y *Siguiente* para recorrer las semanas del plan (cada una rotulada, por ejemplo *Semana 2 · 7-13 dic*), indicadores de la semana visible (horas planificadas y día más cargado), los avisos de la API y, si algo quedó sin asignar, un acceso directo al asistente para resolverlo.
 
 **Cambios desde el calendario** (se aplican de una vez, después de una ventana de confirmación):
 
-- Arrastrar un bloque a otro día, o usar su menú *Mover a otro día u hora*.
+- Arrastrar un bloque a otro día y hora: queda donde se suelta (a la hora de 30 en 30 min más cercana donde cabe) y no se mueve nada más. Si se suelta sobre el encabezado del día, sin hora, va al primer hueco libre y se replanifica el resto. También sirve su menú *Mover a otro día u hora*.
 - Soltar un bloque encima de otro, o usar *Intercambiar con otra sesión*.
 - *No la hice*, solo en las sesiones que ya empezaron.
 
@@ -316,7 +316,7 @@ uv run pytest -v                           # lo mismo, una línea por prueba
 uv run pytest tests/test_flujo.py -v       # solo el flujo completo
 ```
 
-El resultado esperado es `309 passed, 30 deselected`. Los 30 `deselected` no son un error: son las pruebas con el **LLM real**, que se apartan por defecto porque necesitan la clave de OpenAI, gastan saldo y el LLM no siempre responde igual.
+El resultado esperado es `332 passed, 30 deselected`. Los 30 `deselected` no son un error: son las pruebas con el **LLM real**, que se apartan por defecto porque necesitan la clave de OpenAI, gastan saldo y el LLM no siempre responde igual.
 
 | Archivo                     | Qué prueba                                                                                           |
 |-----------------------------|------------------------------------------------------------------------------------------------------|
@@ -327,7 +327,7 @@ El resultado esperado es `309 passed, 30 deselected`. Los 30 `deselected` no son
 | `test_llm.py`, `test_interprete.py`, `test_redactor.py` | Cliente, intérprete (36 casos que cubren las 13 acciones, rangos de varios días, mover un solo bloque, decisiones pendientes y puertas de seguridad) y redactor, todo con un LLM simulado |
 | `test_mlp.py`               | Entradas del MLP calculadas a mano y predicciones con la red guardada                                |
 | `test_persistencia.py`      | Esquema, guardar y cargar el plan, reemplazo, sesiones fijadas, transacción que se deshace si algo falla, órdenes y decisiones pendientes y 874 planes aleatorios (con fijadas) que se guardan y recuperan sin diferencias |
-| `test_ordenes.py`           | Capa de órdenes con el MLP real: utilidades, crear el plan, cada orden, mover un solo bloque, intercambiar, decisión pendiente (recortar, abrir tiempo, cancelar), el reintento de la asignación y 60 secuencias aleatorias de 8 órdenes que no violan ninguna regla ni pierden historial |
+| `test_ordenes.py`           | Capa de órdenes con el MLP real: utilidades, crear el plan, cada orden, mover un solo bloque (y con hora exacta, sin replanificar), intercambiar, decisión pendiente (recortar, abrir tiempo, cancelar), el reintento de la asignación y 60 secuencias aleatorias de 8 órdenes que no violan ninguna regla ni pierden historial |
 | `test_servicio.py`          | Lógica de la API: reemplazo de plan, chat con confirmación, decisión pendiente, recorte, mover y intercambiar bloques, y que un rechazo no cambie nada |
 | `test_api.py`               | Rutas de FastAPI con una base en memoria: identificación (404), límites (429), validaciones (422), flujos completos y errores |
 | `test_flujo.py`             | **Flujo completo**: mensaje -> intérprete -> validador -> MLP -> asignación -> redactor -> JSON para el front. Crear un plan, mover una sesión y replanificar con el MLP (ver abajo), planes inviables que deben detenerse en el validador y 150 planes aleatorios |
@@ -386,7 +386,7 @@ Para que funcionen:
 uv run pytest -m llm_real -v -s      # -s muestra los textos que escribe el LLM
 ```
 
-Para correr **todo junto** (las 309 normales y las 30 reales): `uv run pytest -m ""`.
+Para correr **todo junto** (las 332 normales y las 30 reales): `uv run pytest -m ""`.
 
 Qué tener presente:
 
@@ -398,3 +398,24 @@ Qué tener presente:
 ## Tecnologías
 
 Python · Keras / TensorFlow · Pydantic · FastAPI · OpenAI API · SQLite · NumPy · pandas · SciPy · Matplotlib · Jupyter · uv · TypeScript · React · Vite
+
+## Fase 2: más completo y listo para desplegar
+
+La fase 1 dejó el sistema funcionando de punta a punta: validador, MLP, asignación, LLM, persistencia, API y front. La fase 2 lo deja más completo y listo para desplegar. Empieza por refinar lo que ya existe, punto por punto, y recién después se prepara el despliegue.
+
+Las secciones de arriba describen el sistema tal como está hoy: cada punto de esta lista se pasa a ellas cuando queda hecho. Mientras no lo esté, lo que se dice aquí es lo que se hará, no lo que ya hace.
+
+| Orden | Qué se hace                              | Cómo                                                                                                                                                                                                 | Estado |
+|-------|------------------------------------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|--------|
+| 1     | Cuadros del paso 1 del front             | La duración máxima de cada sesión va primero y el máximo de horas por día (opcional) después, los dos con el mismo tamaño.                                                                           | **Hecho** |
+| 2     | Semanas del calendario                   | Botones *Anterior* y *Siguiente* para recorrer las semanas del plan, cada una rotulada de forma entendible (por ejemplo *Semana 1 · 1-6 dic*).                                                       | **Hecho** |
+| 3     | Mover bloques a la hora elegida          | Desde el calendario, el bloque queda donde se suelta (hora redondeada a 30 min) y no se replanifica nada más. Por chat, sin hora, el bloque irá al inicio, a la mitad o al final del día según el tramo. | Calendario **hecho**; chat pendiente |
+| 4     | Dependencias del front                   | Vite sube a 6.4.6 y `npm audit` queda en 0 vulnerabilidades.                                                                                                                                         | **Hecho** |
+| 5     | Tolerancia de factibilidad               | Hoy el margen es 0: si las actividades suman 21 h y hay 20 h libres, no caben. Se aceptará una tolerancia pequeña, escalonada por el total de horas: sin tolerancia hasta 12 h, hasta 1 h 30 min entre 12 y 25 h y hasta 2 h sobre 25 h. La hora que no cabe queda sin asignar, con una nota, y el tiempo libre se ve en blanco en el calendario para que el estudiante agregue algo más. | Pendiente |
+| 6     | El LLM entiende el contexto del plan     | El intérprete recibirá un resumen del plan (actividades, fechas límite y días con tiempo de estudio) y resolverá los días de la semana con los días válidos del plan. Hoy exige frases muy específicas: *el viernes 27* puede entenderse como otro viernes y no siempre reconoce una actividad por su nombre. | Pendiente |
+| 7     | Actividades con entrega a 1 o 2 días     | Hoy el validador las rechaza (ventana mínima de 3 días). Una capa nueva, antes del MLP, las revisará junto con el tiempo disponible y les asignará las primeras horas libres; al MLP solo llegará lo demás. **El MLP no cambia ni se reentrena**: sigue pensado para 3 días o más. | Pendiente |
+| 8     | Retroalimentación de los estudiantes     | Al final del horario se preguntará *¿te sirvió este horario?* y habrá un botón *Ya quedó*. Se guardarán las entradas del MLP, sus salidas y el reparto final, sin nombres de actividad. El MLP no se reentrena por ahora: el aprendizaje, si se hace, será fuera de línea, en un notebook. | Pendiente |
+
+Al terminar estos puntos se prepara el despliegue; esa parte todavía no está definida.
+
+Cuando un punto se implemente se actualizan las secciones que toca (por ejemplo, el validador con la tolerancia o la capa de órdenes con el chat sin hora) y su fila de la tabla pasa a **Hecho**.
