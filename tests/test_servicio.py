@@ -169,9 +169,14 @@ def test_recorte_que_no_alcanza_se_rechaza_antes_de_confirmar(con):
 def test_mover_desde_el_calendario(con):
     """Mover se aplica de una vez (el front ya confirmó) y la sesión queda fijada; a un día pasado se rechaza."""
     e, s = con_plan(con)
-    taller = next(x for x in s.estado(e).horario.sesiones if x.actividad == "Taller" and x.dia > HOY)
-    r = s.mover(e, "Taller", taller.dia, HOY, time(19))
-    assert r.tipo == "aplicada" and any(x.actividad == "Taller" and x.dia == HOY and x.inicio == time(19) for x in r.estado.fijadas)
+    antes = s.estado(e).horario.sesiones
+    taller = next(x for x in antes if x.actividad == "Taller" and x.dia > HOY)
+    jueves = HOY + timedelta(days=3)                       # ese día solo hay una sesión del parcial, de 18:00 a 19:00
+    r = s.mover(e, "Taller", taller.dia, jueves, time(19), hora_origen=taller.inicio)
+    assert r.tipo == "aplicada" and any(x.actividad == "Taller" and x.dia == jueves and x.inicio == time(19) for x in r.estado.fijadas)
+    assert [x for x in r.estado.horario.sesiones if x.actividad != "Taller"] == [x for x in antes if x.actividad != "Taller"]   # nada más se mueve
+    ocupado = s.mover(e, "Taller", jueves, HOY, time(19), hora_origen=time(19))
+    assert ocupado.tipo == "rechazada" and "No cabe" in ocupado.mensaje
     pasado = s.mover(e, "Taller", HOY, HOY - timedelta(days=1), None)
     assert pasado.tipo == "rechazada" and "ya pasó" in pasado.mensaje
 
