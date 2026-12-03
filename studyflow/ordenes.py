@@ -1,4 +1,4 @@
-"""Capa de órdenes: aplica cada orden confirmada al plan vigente. Ver StudyFlow_CapaOrdenes.ipynb, pasos 2 a 5 y 9."""
+"""Capa de órdenes: aplica cada orden confirmada al plan vigente. Ver StudyFlow_CapaOrdenes.ipynb, pasos 2 a 5, 9 y 10."""
 from datetime import date, datetime, time, timedelta
 from math import ceil
 from typing import Literal, Protocol
@@ -11,7 +11,7 @@ from studyflow.interprete import Opcion, Orden
 from studyflow.llm import duracion_texto, fecha_texto
 from studyflow.models import Actividad, DisponibilidadDia, Franja, PlanEntrada
 from studyflow.redactor import filtrar
-from studyflow.validador import validar
+from studyflow.validador import tolerancia, validar
 
 MEDIO_BLOQUE = BLOQUE_MIN / 60 / 2      # menos de esto pendiente no alcanza para un bloque: se da por cumplido
 REALIDAD: list[Opcion] = ["abrir_tiempo", "recortar"]               # un bloqueo o una sesión no hecha ya ocurrieron: no se cancelan
@@ -274,12 +274,32 @@ def _texto_decision(d: Decision) -> str:
     return f"Con este cambio no alcanza el tiempo: faltan {_h(d.faltan_horas)} antes del {fecha_texto(d.fecha_critica)}. Puedes {lista}."
 
 
+def _exceso(pendientes: list[Actividad], faltan: dict[str, float]) -> tuple[float, date | None]:
+    """Lo que quedó sin asignar por encima de la tolerancia, en la fecha límite donde más se pasa (0 y None si todo cabe en el margen)."""
+    peor, fecha = 0.0, None
+    for limite in sorted({a.fecha_limite for a in pendientes}):
+        vencen = [a for a in pendientes if a.fecha_limite <= limite]
+        exceso = sum(faltan.get(a.nombre, 0.0) for a in vencen) - tolerancia(sum(a.horas_estimadas for a in vencen))
+        if exceso > peor + 1e-9:
+            peor, fecha = exceso, limite
+    return round(peor, 4), fecha
+
+
+def _sin_asignar(pendientes: list[Actividad], faltan: dict[str, float]) -> list[str]:
+    """El aviso de cada actividad que quedó con horas sin asignar dentro del margen de tolerancia."""
+    limite = {a.nombre: a.fecha_limite for a in pendientes}
+    return [f"{n} quedó con {_h(h)} sin asignar: no cabía todo, pero está dentro del margen de tolerancia. "
+            f"Si abres más tiempo antes del {fecha_texto(limite[n])}, se completa." for n, h in faltan.items()]
+
+
 def _asignar(p: Preparado, predicciones: list[Prediccion], hoy: date) -> ResultadoAsignacion:
     """Asigna en el orden del MLP; si una actividad queda incompleta, la adelanta y reintenta; al final prueba por fecha límite.
-    Solo si aun así falta algo se permite el respaldo de la asignación (sin las reglas de sesión única y de 1 h mínima)."""
+    Solo si aun así falta algo se permite el respaldo de la asignación (sin las reglas de sesión única y de 1 h mínima).
+    Entre dos resultados gana el que deja menos horas por encima de la tolerancia; a igualdad, el que deja menos actividades y horas sin asignar."""
     nombres = [a.nombre for a in p.pendientes]
     incompletas = lambda r: [x.nombre for x in r.actividades if x.estado != EstadoAsignacion.ASIGNADA]
     faltan = lambda r: sum(x.horas_faltantes for x in r.actividades)
+    clave = lambda r: (_exceso(p.pendientes, {x.nombre: x.horas_faltantes for x in r.actividades})[0], len(incompletas(r)), faltan(r))
 
     def intentar(respaldo: bool) -> ResultadoAsignacion:
         adelantadas: list[str] = []
@@ -295,14 +315,14 @@ def _asignar(p: Preparado, predicciones: list[Prediccion], hoy: date) -> Resulta
             fechas = sorted(range(len(nombres)), key=lambda i: (p.pendientes[i].fecha_limite, -predicciones[i].prioridad))
             rango = {i: 1 - k / len(nombres) for k, i in enumerate(fechas)}
             por_fecha = asignar(p.asignable, [Prediccion(prioridad=rango[i], perfil=x.perfil) for i, x in enumerate(predicciones)], hoy, p.ocupadas, respaldo)
-            if len(incompletas(por_fecha)) < len(incompletas(r)):
+            if clave(por_fecha) < clave(r):
                 r = por_fecha
         return r
 
     r = intentar(False)
     if incompletas(r):
         con_respaldo = intentar(True)
-        if (len(incompletas(con_respaldo)), faltan(con_respaldo)) < (len(incompletas(r)), faltan(r)):
+        if clave(con_respaldo) < clave(r):
             r = con_respaldo
     mlp = dict(zip(nombres, (x.prioridad for x in predicciones)))          # el resumen muestra la prioridad que dio el MLP
     return r.model_copy(update={"actividades": [x.model_copy(update={"prioridad": mlp[x.nombre]}) for x in r.actividades]})
@@ -310,7 +330,8 @@ def _asignar(p: Preparado, predicciones: list[Prediccion], hoy: date) -> Resulta
 
 def _replanificar(base: PlanVigente, plan: PlanEntrada, fijadas: list[Sesion], ahora: datetime, mlp: Predictor,
                   opciones: list[Opcion], nuevas: frozenset[str] = frozenset(), avisos: list[str] | None = None) -> ResultadoOrden:
-    """Vuelve a calcular lo pendiente con validador -> MLP -> asignación; si no cabe todo, abre una decisión (R1)."""
+    """Vuelve a calcular lo pendiente con validador -> MLP -> asignación; si lo que no cabe supera la tolerancia, abre una decisión (R1).
+    Lo que no cabe dentro de la tolerancia queda sin asignar y se avisa."""
     try:
         plan = PlanEntrada.model_validate(plan.model_dump())
     except ValidationError:
@@ -333,13 +354,15 @@ def _replanificar(base: PlanVigente, plan: PlanEntrada, fijadas: list[Sesion], a
             return _rechazo(" ".join(dict.fromkeys(_texto_error(e) for e in otros)))
         faltan = fecha = None
         if errores:
-            faltan, fecha = errores[0].datos["deficit_horas"], date.fromisoformat(errores[0].datos["fecha_critica"])
+            faltan, fecha = errores[0].datos["exceso_horas"], date.fromisoformat(errores[0].datos["fecha_critica"])
         else:
             r = _asignar(p, mlp.predecir(p.capacidad, hoy), hoy)
             incompletas = {x.nombre: x.horas_faltantes for x in r.actividades if x.estado != EstadoAsignacion.ASIGNADA}
-            if incompletas:
-                faltan = sum(incompletas.values())
-                fecha = min(a.fecha_limite for a in p.pendientes if a.nombre in incompletas)
+            exceso, limite = _exceso(p.pendientes, incompletas)
+            if exceso > 0:
+                faltan, fecha = exceso, limite
+            elif incompletas:
+                avisos += _sin_asignar(p.pendientes, incompletas)
             nuevas_sesiones = r.sesiones
             prioridades |= {x.nombre: x.prioridad for x in r.actividades}
         if faltan is not None:
