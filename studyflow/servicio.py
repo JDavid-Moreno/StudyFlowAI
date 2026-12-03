@@ -6,7 +6,7 @@ from typing import Literal
 from pydantic import BaseModel
 
 from studyflow.asignacion import ResultadoAsignacion, Sesion
-from studyflow.interprete import Contexto, Llamar, Opcion, Orden, OrdenValida, interpretar
+from studyflow.interprete import Llamar, Opcion, Orden, OrdenValida, contexto_del_plan, interpretar
 from studyflow.models import PlanEntrada
 from studyflow.ordenes import Decision, PlanVigente, Predictor, ResultadoOrden, _bloques, aplicar, crear_plan, marcar_no_hecha, \
     proponer_recorte, texto_recorte
@@ -99,8 +99,7 @@ class Servicio:
         """Un mensaje del chat: se interpreta y, si cambia algo, queda esperando confirmación."""
         vigente, d = self._cargar(e)
         base = d.propuesto if d else vigente          # con una decisión abierta, las órdenes se aplican sobre el plan propuesto
-        nombres = [a.nombre for a in base.plan.actividades] if base else []
-        r = interpretar(texto, Contexto(hoy=self.ahora.date(), actividades=nombres, decision=d.opciones if d else None), self.llamar)
+        r = interpretar(texto, contexto_del_plan(base.plan if base else None, self.ahora.date(), d.opciones if d else None), self.llamar)
         if not isinstance(r, OrdenValida):
             return Respuesta(tipo=r.tipo, mensaje=r.mensaje, estado=self.estado(e))
         if not r.requiere_confirmacion or vigente is None or r.orden.accion == "crear_plan":

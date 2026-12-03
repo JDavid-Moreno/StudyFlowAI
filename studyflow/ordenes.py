@@ -1,4 +1,4 @@
-"""Capa de órdenes: aplica cada orden confirmada al plan vigente. Ver StudyFlow_CapaOrdenes.ipynb, pasos 2 a 5."""
+"""Capa de órdenes: aplica cada orden confirmada al plan vigente. Ver StudyFlow_CapaOrdenes.ipynb, pasos 2 a 5 y 9."""
 from datetime import date, datetime, time, timedelta
 from math import ceil
 from typing import Literal, Protocol
@@ -482,8 +482,35 @@ def _bloque_en(sesiones: list[Sesion], dia: date | None, hora: time | None, acti
                  if minutos(g[0].inicio) <= m < minutos(g[-1].fin) and actividad in (None, g[0].actividad)), [])
 
 
+TRAMOS = ("al inicio", "a la mitad", "al final")
+
+
+def _tercio(plan: PlanEntrada, limite: date, dia: date) -> int:
+    """0, 1 o 2: el tercio de los días con tiempo de estudio antes de la entrega en que cae `dia`."""
+    dias = sorted(d.dia for d in plan.disponibilidad if d.franjas and d.dia < limite)
+    return dias.index(dia) * 3 // len(dias) if dia in dias else 0
+
+
+def _candidatos(franjas: list[Franja], dur: int, tercio: int) -> list[int]:
+    """Inicios (cada 30 min) donde caben `dur` minutos, en el orden en que se prueban: desde el inicio, desde el final o desde la mitad del tiempo de estudio."""
+    inicios = sorted({m for f in franjas for m in range(minutos(f.inicio), minutos(f.fin) - dur + 1, BLOQUE_MIN)})
+    if tercio == 0:
+        return inicios
+    if tercio == 2:
+        return inicios[::-1]
+    mitad, falta = 0.0, sum(minutos(f.fin) - minutos(f.inicio) for f in franjas) / 2
+    for f in sorted(franjas, key=lambda f: f.inicio):
+        largo = minutos(f.fin) - minutos(f.inicio)
+        if falta <= largo:
+            mitad = minutos(f.inicio) + falta
+            break
+        falta -= largo
+    return sorted(inicios, key=lambda m: (abs(m + dur / 2 - mitad), m))
+
+
 def _mover(base: PlanVigente, o: Orden, ahora: datetime, mlp: Predictor, opciones) -> ResultadoOrden:
-    """Fija las sesiones del día de origen (o solo el bloque de `hora_origen`) en el destino, a la hora pedida o en el primer hueco, y replanifica el resto.
+    """Fija las sesiones del día de origen (o solo el bloque de `hora_origen`) en el destino y replanifica el resto. Sin hora de destino,
+    va al inicio, a la mitad o al final del tiempo de estudio de ese día según el tercio de la ventana de la actividad.
     Con hora de origen y de destino exactas (lo que manda el calendario) solo se mueve ese bloque y no cambia nada más."""
     plan, destino = base.plan, o.dia_destino
     pendientes = [s for s in base.horario.sesiones if s.dia == o.dia_origen and not _pasada(s, ahora)]
@@ -527,20 +554,24 @@ def _mover(base: PlanVigente, o: Orden, ahora: datetime, mlp: Predictor, opcione
             cursor += _dur(s)
         return out
 
-    candidatos = [minutos(o.hora_inicio)] if o.hora_inicio else \
-        sorted({m for f in franjas for m in range(minutos(f.inicio), minutos(f.fin), BLOQUE_MIN)})
+    tramo = None if o.hora_inicio else _tercio(plan, limite, destino)
+    candidatos = [minutos(o.hora_inicio)] if o.hora_inicio else _candidatos(franjas, total, tramo)
     fijas = next((x for x in map(colocar, candidatos) if x), None)
     if fijas is None:
         libres = _libres(franjas, ocupadas, piso)
         donde = f" a las {o.hora_inicio:%H:%M}" if o.hora_inicio else ""
         return _rechazo(f"No cabe{'n' if len(movidas) > 1 else ''} {_h(total / 60)}{donde} el {fecha_texto(destino)}. "
                         + (f"Ese día tienes libre de {_rangos_texto(libres)}." if libres else "Ese día ya no tienes tiempo libre."))
+    nombres = " y ".join(dict.fromkeys(s.actividad for s in movidas))
     if directo:
         horario = base.horario.model_copy(update={"sesiones": sorted(otras + fijas, key=lambda s: (s.dia, s.inicio))})
-        nombres = " y ".join(dict.fromkeys(s.actividad for s in movidas))
         return ResultadoOrden(tipo="aplicada", vigente=PlanVigente(plan=plan, horario=horario, fijadas=resto + fijas), horario=horario,
                               mensaje=f"Listo: {nombres} pasa al {fecha_texto(destino)} a las {fijas[0].inicio:%H:%M}.")
-    return _replanificar(base, plan, resto + fijas, ahora, mlp, opciones or DESEO)
+    r = _replanificar(base, plan, resto + fijas, ahora, mlp, opciones or DESEO)
+    if tramo is not None and r.tipo == "aplicada":
+        r = r.model_copy(update={"mensaje": f"Listo: {nombres} pasa al {fecha_texto(destino)} a las {fijas[0].inicio:%H:%M}, "
+                                            f"{TRAMOS[tramo]} de tu tiempo de estudio de ese día."})
+    return r
 
 
 def _trasladar(bloque: list[Sesion], dia: date, inicio: int) -> list[Sesion] | None:
