@@ -139,7 +139,7 @@ def crear_app(config: Config | None = None, mlp: Predictor | None = None, llamar
         yield
 
     app = FastAPI(title="StudyFlow AI", version="1.0", lifespan=ciclo)
-    app.add_middleware(CORSMiddleware, allow_origins=config.origenes, allow_methods=["GET", "POST"], allow_headers=["Content-Type", "X-Estudiante-Id"])
+    app.add_middleware(CORSMiddleware, allow_origins=config.origenes, allow_methods=["GET", "POST", "DELETE"], allow_headers=["Content-Type", "X-Estudiante-Id"])
 
     @contextmanager
     def servicio(estudiante_id: str | None, limitar: bool = True):
@@ -180,6 +180,11 @@ def crear_app(config: Config | None = None, mlp: Predictor | None = None, llamar
     def plan(cuerpo: NuevoPlan, x_estudiante_id: str = Header()) -> Respuesta:
         with servicio(x_estudiante_id) as s:
             return s.crear_plan(x_estudiante_id, cuerpo.plan, cuerpo.reemplazar)
+
+    @app.delete("/plan")
+    def eliminar_plan(x_estudiante_id: str = Header()) -> Respuesta:
+        with servicio(x_estudiante_id) as s:
+            return s.eliminar_plan(x_estudiante_id)
 
     @app.post("/mensaje")
     def mensaje(cuerpo: Mensaje, x_estudiante_id: str = Header()) -> Respuesta:

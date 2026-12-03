@@ -212,6 +212,18 @@ def test_no_hecha_devuelve_las_horas(con):
     assert noche.no_hecha(e, Sesion(actividad="Taller", dia=HOY, inicio=time(6), fin=time(7))).tipo == "rechazada"
 
 
+def test_eliminar_plan_deja_el_estado_vacio(con):
+    """Eliminar el horario borra el plan y lo pendiente, sin llamar al LLM; el estudiante puede crear uno nuevo."""
+    e, s = con_plan(con)
+    s2, llm = servicio(con, BLOQUEO_LARGO)
+    assert s2.mensaje(e, "no puedo").tipo == "confirmacion"
+    r = s2.eliminar_plan(e)
+    assert r.tipo == "eliminado" and r.estado.plan is None and r.estado.horario is None and r.estado.bloques == []
+    assert s.estado(e) == r.estado and tomar_orden_pendiente(con, e) is None and s.confirmar(e, True).tipo == "sin_pendiente"
+    assert s.eliminar_plan(e).tipo == "eliminado"                           # sin plan tampoco falla
+    assert s.crear_plan(e, plan_base(), reemplazar=False).tipo == "aplicada"        # no pide confirmar reemplazo
+
+
 def test_el_redactor_cuenta_solo_de_hoy_en_adelante(con):
     """Al día siguiente, al redactor ya no le llegan las sesiones que pasaron."""
     e, _ = con_plan(con)

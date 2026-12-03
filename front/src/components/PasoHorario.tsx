@@ -19,6 +19,7 @@ interface Props {
   onMover: (b: Bloque, dia: string, horaInicio: string | null) => void;
   onIntercambiar: (a: Bloque, b: Bloque) => void;
   onNoHecha: (b: Bloque) => void;
+  onEliminar: () => void;
 }
 
 /** Alto de una hora en el calendario (en px). */
@@ -116,6 +117,15 @@ export function PasoHorario(p: Props) {
       contenido: <p>{b.actividad} · {etiquetaL(b.dia)} de {b.inicio} a {b.fin}. Intentaré reponer esas horas en otro hueco antes de la entrega.</p>,
       ok: 'Sí, reponerla',
       onOk: () => p.onNoHecha(b),
+    });
+
+  const pedirEliminar = () =>
+    p.confirmar({
+      titulo: '¿Eliminar tu horario?',
+      contenido: <p>Se borran tu horario, tus actividades y los cambios que tengas pendientes. No se puede deshacer. Después podrás crear uno nuevo desde el formulario.</p>,
+      ok: 'Sí, eliminar',
+      cancelar: 'Volver',
+      onOk: p.onEliminar,
     });
 
   const moverADia = (b: Bloque, dia: string) => {
@@ -349,6 +359,10 @@ export function PasoHorario(p: Props) {
                 <p>Todo está asignado.</p>
               )}
             </div>
+          </div>
+
+          <div className="acciones">
+            <button className="btn btn-principal" onClick={pedirEliminar}>Eliminar horario</button>
           </div>
         </div>
       </div>

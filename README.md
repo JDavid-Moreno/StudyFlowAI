@@ -115,13 +115,14 @@ La API no tiene notebook: es la capa que junta las demás. `servicio.py` tiene l
 | `POST /estudiantes`           | Crea un estudiante anónimo (201)                                                                                     |
 | `GET /estado`                 | Plan, horario, `bloques` ya agrupados para el calendario, sesiones fijadas y decisión pendiente                      |
 | `POST /plan`                  | Crea el plan desde el formulario. Si ya hay uno responde `confirmar_reemplazo` y solo lo reemplaza con `reemplazar: true` |
+| `DELETE /plan`                | Elimina el plan, el horario y lo pendiente del estudiante (el identificador se conserva) y deja el estado vacío; si no había plan, responde igual |
 | `POST /mensaje`               | Chat: el intérprete entiende la frase (1 a 500 caracteres) y devuelve una confirmación, una pregunta o una consulta |
 | `POST /confirmacion`          | El estudiante acepta o rechaza la orden que esperaba confirmación                                                    |
 | `POST /sesiones/mover`        | Mueve las sesiones de una actividad, o un solo bloque si se envía `hora_origen`; con `hora_origen` y `hora_inicio` solo se mueve ese bloque y no se replanifica nada más. Las horas van en :00 o :30 |
 | `POST /sesiones/intercambiar` | Intercambia dos bloques por su día y hora de inicio                                                                   |
 | `POST /sesiones/no-hecha`     | El botón *no la hice*                                                                                                |
 
-Las respuestas traen un `tipo` (`confirmacion`, `confirmar_reemplazo`, `aplicada`, `decision`, `pregunta`, `consulta`, `cancelada`, `descartada`, `rechazada`, `aclaracion`, `fuera_de_alcance` o `sin_pendiente`), el `mensaje`, el texto del horario cuando cambió, los avisos y el `estado` actualizado.
+Las respuestas traen un `tipo` (`confirmacion`, `confirmar_reemplazo`, `aplicada`, `decision`, `pregunta`, `consulta`, `cancelada`, `descartada`, `rechazada`, `aclaracion`, `fuera_de_alcance`, `sin_pendiente` o `eliminado`), el `mensaje`, el texto del horario cuando cambió, los avisos y el `estado` actualizado.
 
 **Reglas de diseño:**
 
@@ -133,7 +134,7 @@ Las respuestas traen un `tipo` (`confirmacion`, `confirmar_reemplazo`, `aplicada
 - **Límites** (en memoria, por lo que la API debe correr con **un solo proceso**): 10 peticiones por minuto por estudiante (429), 20 estudiantes nuevos por hora por IP y 500 llamadas al LLM por día en total. Superado el tope del LLM, el chat no puede interpretar y el redactor usa su plantilla; el resto de la API sigue funcionando.
 - **CORS** solo para los orígenes de `STUDYFLOW_CORS` (por defecto el servidor de desarrollo del front, `http://localhost:5173`).
 
-**Pruebas:** `tests/test_servicio.py` (16) prueba la lógica con el MLP real, un predictor fijo y un LLM guionado; `tests/test_api.py` (9, más 1 con el LLM real) prueba las rutas con una base en memoria: identificación, límites, validaciones (422), reemplazo de plan, mover un bloque, intercambiar, chat con confirmación y los errores.
+**Pruebas:** `tests/test_servicio.py` (17) prueba la lógica con el MLP real, un predictor fijo y un LLM guionado; `tests/test_api.py` (10, más 1 con el LLM real) prueba las rutas con una base en memoria: identificación, límites, validaciones (422), reemplazo de plan, mover un bloque, intercambiar, chat con confirmación y los errores.
 
 ### Interfaz (`front/`)
 
@@ -316,7 +317,7 @@ uv run pytest -v                           # lo mismo, una línea por prueba
 uv run pytest tests/test_flujo.py -v       # solo el flujo completo
 ```
 
-El resultado esperado es `332 passed, 30 deselected`. Los 30 `deselected` no son un error: son las pruebas con el **LLM real**, que se apartan por defecto porque necesitan la clave de OpenAI, gastan saldo y el LLM no siempre responde igual.
+El resultado esperado es `336 passed, 30 deselected`. Los 30 `deselected` no son un error: son las pruebas con el **LLM real**, que se apartan por defecto porque necesitan la clave de OpenAI, gastan saldo y el LLM no siempre responde igual.
 
 | Archivo                     | Qué prueba                                                                                           |
 |-----------------------------|------------------------------------------------------------------------------------------------------|
@@ -328,7 +329,7 @@ El resultado esperado es `332 passed, 30 deselected`. Los 30 `deselected` no son
 | `test_mlp.py`               | Entradas del MLP calculadas a mano y predicciones con la red guardada                                |
 | `test_persistencia.py`      | Esquema, guardar y cargar el plan, reemplazo, sesiones fijadas, transacción que se deshace si algo falla, órdenes y decisiones pendientes y 874 planes aleatorios (con fijadas) que se guardan y recuperan sin diferencias |
 | `test_ordenes.py`           | Capa de órdenes con el MLP real: utilidades, crear el plan, cada orden, mover un solo bloque (y con hora exacta, sin replanificar), intercambiar, decisión pendiente (recortar, abrir tiempo, cancelar), el reintento de la asignación y 60 secuencias aleatorias de 8 órdenes que no violan ninguna regla ni pierden historial |
-| `test_servicio.py`          | Lógica de la API: reemplazo de plan, chat con confirmación, decisión pendiente, recorte, mover y intercambiar bloques, y que un rechazo no cambie nada |
+| `test_servicio.py`          | Lógica de la API: reemplazo de plan, chat con confirmación, decisión pendiente, recorte, mover y intercambiar bloques, eliminar el horario, y que un rechazo no cambie nada |
 | `test_api.py`               | Rutas de FastAPI con una base en memoria: identificación (404), límites (429), validaciones (422), flujos completos y errores |
 | `test_flujo.py`             | **Flujo completo**: mensaje -> intérprete -> validador -> MLP -> asignación -> redactor -> JSON para el front. Crear un plan, mover una sesión y replanificar con el MLP (ver abajo), planes inviables que deben detenerse en el validador y 150 planes aleatorios |
 
@@ -386,7 +387,7 @@ Para que funcionen:
 uv run pytest -m llm_real -v -s      # -s muestra los textos que escribe el LLM
 ```
 
-Para correr **todo junto** (las 332 normales y las 30 reales): `uv run pytest -m ""`.
+Para correr **todo junto** (las 336 normales y las 30 reales): `uv run pytest -m ""`.
 
 Qué tener presente:
 
