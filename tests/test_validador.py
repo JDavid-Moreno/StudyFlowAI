@@ -1,13 +1,14 @@
-"""Validador de coherencia. Ver StudyFlow_CapaValidacion.ipynb, pasos 4 y 5."""
+"""Validador de coherencia. Ver StudyFlow_CapaValidacion.ipynb, pasos 4, 5 y 7."""
 import pytest
 from pydantic import ValidationError
 
 from conftest import INICIO, act, dias, f, franjas, plan
 from studyflow.models import PlanEntrada
-from studyflow.validador import Estado, validar
+from studyflow.validador import Estado, tolerancia, validar
 
 R1, R2, R3A, R3B = "R1_CAPACIDAD_INSUFICIENTE", "R2_VENTANA_MINIMA", "R3A_SESION_MAYOR_MAXIMO", "R3B_DIA_SIN_CAPACIDAD"
 R4, R5, R6 = "R4_FECHA_PASADA", "R5_DISPONIBILIDAD_PASADA", "R6_NOMBRE_DUPLICADO"
+R1B = "R1B_DENTRO_DE_TOLERANCIA"
 
 
 def esp(estado, errores=(), advertencias=()):
@@ -74,3 +75,43 @@ def test_ejemplo_completo():
     assert r.estado == Estado.INVIABLE
     (e,) = r.errores
     assert e.codigo == R1 and e.datos["deficit_horas"] == 1 and e.datos["sugerencia_recorte"] == [{"nombre": "Lectura", "horas": 3.0}]
+
+
+# --- 7.1 Fase 2: tolerancia de factibilidad ------------------------------------------------------
+def un_dia_de(n, h):
+    """Un día con franja de 18:00 a h."""
+    return dias(n, n + 1, (("18:00", h),))
+
+
+CASOS_TOL = [
+    {"nombre": "12 h: sin margen", "entrada": plan([act("Examen", 4, 12)], dias(0, 3) + un_dia_de(3, "20:30") + dias(4, 10)), "esperado": esp("inviable", [R1])},
+    {"nombre": "12,5 h: dentro del margen", "entrada": plan([act("Examen", 4, 12.5)], dias(0, 3) + un_dia_de(3, "20:30") + dias(4, 10)),
+     "esperado": esp("factible_con_advertencias", [], [R1B])},
+    {"nombre": "13 h: fuera del margen", "entrada": plan([act("Examen", 4, 13)], dias(0, 3) + un_dia_de(3, "20:00") + dias(4, 10)), "esperado": esp("inviable", [R1])},
+    {"nombre": "25 h: margen de 1 h 30", "entrada": plan([act("Proyecto", 8, 25)], dias(0, 10)), "esperado": esp("factible_con_advertencias", [], [R1B])},
+    {"nombre": "26 h: margen de 2 h", "entrada": plan([act("Proyecto", 8, 26)], dias(0, 10)), "esperado": esp("factible_con_advertencias", [], [R1B])},
+    {"nombre": "26,5 h: fuera del margen", "entrada": plan([act("Proyecto", 8, 26.5)], dias(0, 10)), "esperado": esp("inviable", [R1])},
+    {"nombre": "La entrega cercana no hereda el margen", "entrada": plan([act("Taller", 3, 10), act("Proyecto", 10, 20)], dias(0, 10)), "esperado": esp("inviable", [R1])},
+    {"nombre": "Margen en dos fechas, la segunda fuera", "entrada": plan([act("Taller", 4, 13), act("Proyecto", 8, 14)], dias(0, 10)),
+     "esperado": esp("inviable", [R1], [R1B])},
+    {"nombre": "Margen en dos fechas, dentro", "entrada": plan([act("Taller", 4, 13), act("Proyecto", 8, 13)], dias(0, 10)),
+     "esperado": esp("factible_con_advertencias", [], [R1B, R1B])},
+]
+
+
+def test_tolerancia():
+    assert [tolerancia(c) for c in (0, 5, 12, 12.5, 20, 25, 25.5, 60)] == [0, 0, 0, 1.5, 1.5, 1.5, 2, 2]
+
+
+@pytest.mark.parametrize("caso", CASOS_TOL, ids=[c["nombre"] for c in CASOS_TOL])
+def test_casos_con_tolerancia(caso):
+    assert ejecutar(caso) == caso["esperado"]
+
+
+def test_datos_con_tolerancia():
+    """El error trae la tolerancia y el exceso, y el recorte sugerido cubre solo el exceso; el aviso dice que esas horas quedarán sin asignar."""
+    e = validar(PlanEntrada(**CASOS_TOL[2]["entrada"]), INICIO).errores[0]
+    assert (e.datos["deficit_horas"], e.datos["tolerancia_horas"], e.datos["exceso_horas"]) == (2, 1.5, 0.5)
+    assert sum(x["horas"] for x in e.datos["sugerencia_recorte"]) >= 0.5 and "margen de tolerancia es de 1.5 h" in e.mensaje
+    a = validar(PlanEntrada(**CASOS_TOL[1]["entrada"]), INICIO).advertencias[0]
+    assert a.datos["deficit_horas"] == 1 and a.datos["tolerancia_horas"] == 1.5 and "quedarán sin asignar" in a.mensaje

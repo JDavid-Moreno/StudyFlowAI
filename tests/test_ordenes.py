@@ -1,4 +1,4 @@
-"""Pruebas de la capa de órdenes. Ver StudyFlow_CapaOrdenes.ipynb, pasos 2.1, 3.1, 4.1, 5.1, 7 y 9.1."""
+"""Pruebas de la capa de órdenes. Ver StudyFlow_CapaOrdenes.ipynb, pasos 2.1, 3.1, 4.1, 5.1, 7, 9.1 y 10.1."""
 import random
 from collections import Counter
 from datetime import date, datetime, time, timedelta
@@ -10,7 +10,7 @@ from studyflow.asignacion import EstadoAsignacion, Prediccion, ResultadoAsignaci
 from studyflow.disponibilidad import BLOQUE_MIN, minutos
 from studyflow.interprete import Orden
 from studyflow.models import Actividad, DisponibilidadDia, Franja, PlanEntrada
-from studyflow.ordenes import (CambioHoras, DESEO, Decision, PlanVigente, REALIDAD, Recorte, ResultadoOrden, _actividad, _asignar, _candidatos, _corte, _cubre,
+from studyflow.ordenes import (CambioHoras, DESEO, Decision, PlanVigente, REALIDAD, Recorte, ResultadoOrden, _actividad, _asignar, _candidatos, _corte, _cubre, _exceso,
                                _dias, _dur, _hora, _horas, _libres, _pasada, _preparar, _rangos_texto, _restar, _resumen, _sumar, _tercio, _texto_decision,
                                _traslapan, aplicar, crear_plan, marcar_no_hecha, proponer_recorte, texto_recorte)
 from studyflow.validador import validar
@@ -101,9 +101,10 @@ def revisar(v: PlanVigente, ahora: datetime, completo: bool = True) -> None:
     for x in r.actividades:
         assert abs(x.horas_asignadas - _horas([s for s in r.sesiones if s.actividad == x.nombre])) < 1e-9
         assert (x.estado == EstadoAsignacion.ASIGNADA) == (x.horas_faltantes == 0)
-        if completo and por_nombre[x.nombre].fecha_limite > ahora.date():
-            assert x.estado == EstadoAsignacion.ASIGNADA, f"quedó incompleta: {x}"
     assert all(a.prioridad >= b.prioridad for a, b in zip(r.actividades, r.actividades[1:]))
+    if completo:          # lo que falta asignar cabe en la tolerancia de cada fecha límite (fase 2)
+        faltan = {x.nombre: x.horas_faltantes for x in r.actividades}
+        assert _exceso([a for a in p.actividades if a.fecha_limite > ahora.date()], faltan)[0] == 0, f"sin asignar más que la tolerancia: {faltan}"
 
 
 # --- Paso 2: utilidades ----------------------------------------------------------------------------
@@ -599,6 +600,64 @@ def test_hoy_respeta_la_hora_actual(mlp):
     r = mover_chat(mlp, v, "Lectura", date(2026, 11, 3), ahora=tarde)
     assert r.tipo == "aplicada" and movida(r, "Lectura")[0] >= time(19, 30) and "al inicio" in r.mensaje
     revisar(r.vigente, tarde)
+
+
+# --- Paso 10.1: tolerancia en la replanificación (fase 2) -----------------------------------------
+def plan_proyecto(horas: float) -> PlanEntrada:
+    """Un solo proyecto que vence el viernes 6, con 12 h libres antes."""
+    return PlanEntrada(actividades=[act("Proyecto", 4, horas, "alta", "alta")], disponibilidad=semana(), duracion_sesion=90)
+
+
+def faltan(v: PlanVigente) -> dict[str, float]:
+    return {x.nombre: x.horas_faltantes for x in v.horario.actividades if x.horas_faltantes > 0}
+
+
+def test_exceso(mlp):
+    """El exceso se mide por fecha límite con la carga acumulada."""
+    a = [act("Taller", 4, 13), act("Proyecto", 8, 14)]
+    assert _exceso(a, {}) == (0.0, None)
+    assert _exceso(a, {"Taller": 1}) == (0.0, None)                          # 1 h de 13: margen de 1 h 30
+    assert _exceso(a, {"Taller": 2}) == (0.5, date(2026, 11, 6))
+    assert _exceso(a, {"Proyecto": 2}) == (0.0, None)                        # 2 h de 27 acumuladas: margen de 2 h
+    assert _exceso(a, {"Taller": 1, "Proyecto": 1.5}) == (0.5, date(2026, 11, 10))
+
+
+def test_plan_nuevo_dentro_del_margen(mlp):
+    """13 h en 12 libres: el plan se crea, la hora que no cabe queda sin asignar y se avisa."""
+    r = crear_plan(plan_proyecto(13), AHORA, mlp)
+    assert r.tipo == "aplicada" and faltan(r.vigente) == {"Proyecto": 1}
+    assert r.avisos == ["Proyecto quedó con 1 h sin asignar: no cabía todo, pero está dentro del margen de tolerancia. "
+                        "Si abres más tiempo antes del viernes 6 de noviembre, se completa."]
+    revisar(r.vigente, AHORA, completo=False)
+
+
+def test_plan_nuevo_fuera_del_margen_y_recorte(mlp):
+    """14 h en 12 libres: se abre la decisión con lo que se pasa del margen (30 min), y el recorte quita solo eso."""
+    r = crear_plan(plan_proyecto(14), AHORA, mlp)
+    assert r.tipo == "decision" and r.decision.faltan_horas == 0.5 and r.decision.fecha_critica == date(2026, 11, 6)
+    recorte = proponer_recorte(r.decision, [], AHORA, mlp)
+    assert recorte.alcanza and [(c.actividad, c.antes, c.despues) for c in recorte.cambios] == [("Proyecto", 14, 13.5)]
+    nuevo = crear_plan(plan_proyecto(13.5), AHORA, mlp)
+    assert nuevo.tipo == "aplicada" and faltan(nuevo.vigente) == {"Proyecto": 1.5}
+
+
+def test_un_cambio_que_queda_dentro_del_margen(mlp):
+    """Con el plan de siempre, subir el parcial a 19 h deja 22 h hasta el lunes 9 con 21 h libres: se aplica con aviso.
+    Con 20 h se pasa por 30 min y se abre la decisión."""
+    v = vigente_base(mlp)
+    r = aplicar(v, Orden(accion="cambiar_horas", actividad="Parcial de IA", horas=19), AHORA, mlp)
+    assert r.tipo == "aplicada" and sum(faltan(r.vigente).values()) == 1 and len(r.avisos) == len(faltan(r.vigente))
+    assert all("dentro del margen de tolerancia" in a for a in r.avisos)
+    revisar(r.vigente, AHORA, completo=False)
+    r = aplicar(v, Orden(accion="cambiar_horas", actividad="Parcial de IA", horas=20), AHORA, mlp)
+    assert r.tipo == "decision" and r.decision.faltan_horas == 0.5
+
+
+def test_sin_deficit_nada_cambia(mlp):
+    """El plan de siempre cabe completo: ni avisos ni horas sin asignar."""
+    r = crear_plan(plan_base(), AHORA, mlp)
+    assert r.tipo == "aplicada" and r.avisos == [] and faltan(r.vigente) == {}
+    revisar(r.vigente, AHORA)
 
 
 # --- Paso 5: decisiones ----------------------------------------------------------------------------

@@ -3,7 +3,7 @@ import logo from './assets/logo.png';
 import { api, ErrorApi } from './api';
 import type { Bloque, DecisionVista, Estado, Opcion, Respuesta } from './api';
 import { ahoraMin, etiquetaL, fmtH, hm, hoyISO, toMin } from './utils/fechas';
-import { type Formulario, aPlanEntrada, formularioEjemplo, formularioVacio, planAFormulario, validarFormulario } from './utils/formulario';
+import { type Formulario, aPlanEntrada, formularioEjemplo, formularioEjemploMargen, formularioVacio, planAFormulario, validarFormulario } from './utils/formulario';
 import { yaEmpezo } from './utils/horario';
 import { borrarPendiente, guardarPendiente, leerPendiente } from './utils/pendiente';
 import { type DatosModal, Modal, Toasts, useToasts } from './components/Avisos';
@@ -291,6 +291,10 @@ export default function App() {
           toast={toast}
           onEjemplo={() => {
             setForm(formularioEjemplo(hoy));
+            setErrores([]);
+          }}
+          onEjemploMargen={() => {
+            setForm(formularioEjemploMargen(hoy));
             setErrores([]);
           }}
         />
