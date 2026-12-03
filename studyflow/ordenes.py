@@ -483,7 +483,8 @@ def _bloque_en(sesiones: list[Sesion], dia: date | None, hora: time | None, acti
 
 
 def _mover(base: PlanVigente, o: Orden, ahora: datetime, mlp: Predictor, opciones) -> ResultadoOrden:
-    """Fija las sesiones del día de origen (o solo el bloque de `hora_origen`) en el destino, a la hora pedida o en el primer hueco, y replanifica el resto."""
+    """Fija las sesiones del día de origen (o solo el bloque de `hora_origen`) en el destino, a la hora pedida o en el primer hueco, y replanifica el resto.
+    Con hora de origen y de destino exactas (lo que manda el calendario) solo se mueve ese bloque y no cambia nada más."""
     plan, destino = base.plan, o.dia_destino
     pendientes = [s for s in base.horario.sesiones if s.dia == o.dia_origen and not _pasada(s, ahora)]
     if o.hora_origen is None:        # todas las de esa actividad (o de todo el día)
@@ -505,7 +506,10 @@ def _mover(base: PlanVigente, o: Orden, ahora: datetime, mlp: Predictor, opcione
     if not franjas:
         return _rechazo(f"El {fecha_texto(destino)} no tienes tiempo de estudio. Ábrelo primero, por ejemplo: ese día puedo de 18:00 a 21:00.")
     resto = [s for s in base.fijadas if s not in movidas]
-    ocupadas = [s for s in resto if s.dia == destino] + [s for s in base.horario.sesiones if s.dia == destino and _pasada(s, ahora)]
+    directo = o.hora_inicio is not None and o.hora_origen is not None and opciones is None     # eligió bloque y lugar: se respeta y nada más se mueve
+    otras = [s for s in base.horario.sesiones if s not in movidas]
+    ocupadas = [s for s in otras if s.dia == destino] if directo else \
+        [s for s in resto if s.dia == destino] + [s for s in base.horario.sesiones if s.dia == destino and _pasada(s, ahora)]
     total = sum(map(_dur, movidas))
     if plan.max_horas_dia is not None and _horas(ocupadas) + total / 60 > plan.max_horas_dia + 1e-9:
         return _rechazo(f"Con eso el {fecha_texto(destino)} pasaría tu máximo de {_h(plan.max_horas_dia)} de estudio.")
@@ -531,6 +535,11 @@ def _mover(base: PlanVigente, o: Orden, ahora: datetime, mlp: Predictor, opcione
         donde = f" a las {o.hora_inicio:%H:%M}" if o.hora_inicio else ""
         return _rechazo(f"No cabe{'n' if len(movidas) > 1 else ''} {_h(total / 60)}{donde} el {fecha_texto(destino)}. "
                         + (f"Ese día tienes libre de {_rangos_texto(libres)}." if libres else "Ese día ya no tienes tiempo libre."))
+    if directo:
+        horario = base.horario.model_copy(update={"sesiones": sorted(otras + fijas, key=lambda s: (s.dia, s.inicio))})
+        nombres = " y ".join(dict.fromkeys(s.actividad for s in movidas))
+        return ResultadoOrden(tipo="aplicada", vigente=PlanVigente(plan=plan, horario=horario, fijadas=resto + fijas), horario=horario,
+                              mensaje=f"Listo: {nombres} pasa al {fecha_texto(destino)} a las {fijas[0].inicio:%H:%M}.")
     return _replanificar(base, plan, resto + fijas, ahora, mlp, opciones or DESEO)
 
 

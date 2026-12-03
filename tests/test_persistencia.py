@@ -10,8 +10,8 @@ from studyflow.asignacion import Prediccion, ResultadoAsignacion, asignar
 from studyflow.interprete import Orden
 from studyflow.models import PlanEntrada
 from studyflow.ordenes import Decision, PlanVigente
-from studyflow.persistencia import (cargar_plan, conectar, descartar_decision_pendiente, descartar_orden_pendiente, existe_estudiante,
-                                    guardar_decision_pendiente, guardar_orden_pendiente, guardar_plan, leer_decision_pendiente,
+from studyflow.persistencia import (cargar_plan, conectar, descartar_decision_pendiente, descartar_orden_pendiente, eliminar_plan,
+                                    existe_estudiante, guardar_decision_pendiente, guardar_orden_pendiente, guardar_plan, leer_decision_pendiente,
                                     nuevo_estudiante, tomar_orden_pendiente)
 from studyflow.validador import Estado, validar
 
@@ -413,6 +413,33 @@ def test_si_guardar_el_plan_falla_la_decision_sigue():
     roto = r.model_copy(update={"sesiones": r.sesiones + [r.sesiones[0]]})
     falla_integridad(lambda: guardar_plan(con, e, p, INICIO, roto), "UNIQUE")
     assert leer_decision_pendiente(con, e) == d
+
+
+def test_eliminar_plan_borra_todo_y_conserva_al_estudiante():
+    """Eliminar el plan borra plan, horario, orden y decisión pendientes, pero el identificador sigue existiendo."""
+    con = base()
+    e = nuevo_estudiante(con)
+    p, r = ejemplo()
+    guardar_plan(con, e, p, INICIO, r, [r.sesiones[0]])
+    guardar_orden_pendiente(con, e, ORDEN_MOVER)
+    guardar_decision_pendiente(con, e, decision_ejemplo())
+    eliminar_plan(con, e)
+    assert cargar_plan(con, e) is None and leer_decision_pendiente(con, e) is None and tomar_orden_pendiente(con, e) is None
+    assert all(contar(con, t) == 0 for t in ("planes", "actividades", "franjas", "sesiones", "resumen", "orden_pendiente", "decision_pendiente"))
+    assert existe_estudiante(con, e)
+    eliminar_plan(con, e)       # sin plan no pasa nada
+
+
+def test_eliminar_plan_no_toca_a_otro_estudiante():
+    """Solo se borra lo del estudiante indicado."""
+    con = base()
+    a, b = nuevo_estudiante(con), nuevo_estudiante(con)
+    p, r = ejemplo()
+    guardar_plan(con, a, p, INICIO, r)
+    guardar_plan(con, b, p, INICIO, r)
+    guardar_decision_pendiente(con, b, decision_ejemplo())
+    eliminar_plan(con, a)
+    assert cargar_plan(con, a) is None and cargar_plan(con, b) is not None and leer_decision_pendiente(con, b) is not None
 
 
 # --- Planes aleatorios ----------------------------------------------------------------------------

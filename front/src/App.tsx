@@ -246,6 +246,19 @@ export default function App() {
       }
     });
 
+  /** Borra el plan en el servidor y deja la pantalla como la primera vez: formulario vacío y sin horario. */
+  const eliminar = () =>
+    unaVez(async () => {
+      const r = await api.eliminarPlan();
+      reiniciarTodo();
+      setEstado(r.estado);
+      setForm(formularioVacio(hoy));
+      setErrores([]);
+      setVersionPlan((v) => v + 1);
+      toast(r.mensaje, 'ok');
+      ir('s-disp');
+    });
+
   return (
     <>
       <div className={`progreso ${trabajando ? 'on' : ''}`} aria-hidden="true" />
@@ -295,6 +308,7 @@ export default function App() {
             onMover={mover}
             onIntercambiar={intercambiar}
             onNoHecha={noHecha}
+            onEliminar={eliminar}
           />
         )}
       </main>

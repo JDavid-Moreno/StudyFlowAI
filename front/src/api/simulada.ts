@@ -8,6 +8,7 @@ import { DIASL, ahoraMin, etiqueta, etiquetaL, fecha, fmtH, hm, hoyISO, sumaDias
 import { type Contexto, agrupar, duracion, razonDia, razonIntercambio, razonNoCabe, yaEmpezo } from '../utils/horario';
 
 const AVISO_REEMPLAZO = 'Ya tienes un plan. Si creas uno nuevo, el anterior y sus cambios se eliminarán. ¿Quieres continuar?';
+const ELIMINADO = 'Listo, eliminé tu horario. Cuando quieras, crea uno nuevo con el formulario.';
 const SIN_PENDIENTE = 'No tengo ningún cambio esperando tu confirmación (o pasaron más de 30 minutos). Pídemelo de nuevo.';
 const PESO = { alta: 0, media: 1, baja: 2 } as const;
 
@@ -324,6 +325,16 @@ export const apiSimulada: ClienteApi = {
     Object.assign(b, { dia: nb.dia, inicio: toStr(nb.ini), fin: toStr(nb.ini + db), fijado: true });
     bloques = agrupar(bloques);
     return resp('aplicada', `Listo, intercambié "${a.actividad}" y "${b.actividad}". Las dos quedan fijadas.`);
+  },
+
+  async eliminarPlan() {
+    limitar();
+    await espera(500);
+    plan = null;
+    bloques = [];
+    decision = null;
+    pendiente = null;
+    return resp('eliminado', ELIMINADO);
   },
 
   async noHecha(s: Sesion) {

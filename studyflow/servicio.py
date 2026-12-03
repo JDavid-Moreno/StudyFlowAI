@@ -10,11 +10,12 @@ from studyflow.interprete import Contexto, Llamar, Opcion, Orden, OrdenValida, i
 from studyflow.models import PlanEntrada
 from studyflow.ordenes import Decision, PlanVigente, Predictor, ResultadoOrden, _bloques, aplicar, crear_plan, marcar_no_hecha, \
     proponer_recorte, texto_recorte
-from studyflow.persistencia import (cargar_plan, descartar_decision_pendiente, descartar_orden_pendiente, guardar_decision_pendiente,
+from studyflow.persistencia import (cargar_plan, descartar_decision_pendiente, descartar_orden_pendiente, eliminar_plan, guardar_decision_pendiente,
                                     guardar_orden_pendiente, guardar_plan, leer_decision_pendiente, nuevo_estudiante, tomar_orden_pendiente)
 from studyflow.redactor import redactar
 
 AVISO_REEMPLAZO = "Ya tienes un plan. Si creas uno nuevo, el anterior y sus cambios se eliminarán. ¿Quieres continuar?"
+ELIMINADO = "Listo, eliminé tu horario. Cuando quieras, crea uno nuevo con el formulario."
 SIN_PENDIENTE = "No tengo ningún cambio esperando tu confirmación (o pasaron más de 30 minutos). Pídemelo de nuevo."
 
 
@@ -50,7 +51,7 @@ class Respuesta(BaseModel):
     """Respuesta de toda petición que puede cambiar algo."""
 
     tipo: Literal["confirmacion", "confirmar_reemplazo", "aplicada", "decision", "pregunta", "consulta", "cancelada", "descartada",
-                  "rechazada", "aclaracion", "fuera_de_alcance", "sin_pendiente"]
+                  "rechazada", "aclaracion", "fuera_de_alcance", "sin_pendiente", "eliminado"]
     mensaje: str
     texto_horario: str | None = None    # el horario contado por el redactor (o su plantilla)
     avisos: list[str] = []
@@ -145,6 +146,11 @@ class Servicio:
         if vigente is None:
             return Respuesta(tipo="rechazada", mensaje="Todavía no tienes un plan.", estado=self.estado(e))
         return self._guardar(e, marcar_no_hecha(vigente, sesion, self.ahora, self.mlp, d))
+
+    def eliminar_plan(self, e: str) -> Respuesta:
+        """Botón eliminar horario: borra el plan y lo pendiente; si no había plan, no pasa nada."""
+        eliminar_plan(self.con, e)
+        return Respuesta(tipo="eliminado", mensaje=ELIMINADO, estado=self.estado(e))
 
     # --- Resultado de la capa de órdenes -----------------------------------------------------------
     def _guardar(self, e: str, r: ResultadoOrden) -> Respuesta:

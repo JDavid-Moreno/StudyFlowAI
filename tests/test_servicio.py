@@ -169,9 +169,14 @@ def test_recorte_que_no_alcanza_se_rechaza_antes_de_confirmar(con):
 def test_mover_desde_el_calendario(con):
     """Mover se aplica de una vez (el front ya confirmó) y la sesión queda fijada; a un día pasado se rechaza."""
     e, s = con_plan(con)
-    taller = next(x for x in s.estado(e).horario.sesiones if x.actividad == "Taller" and x.dia > HOY)
-    r = s.mover(e, "Taller", taller.dia, HOY, time(19))
-    assert r.tipo == "aplicada" and any(x.actividad == "Taller" and x.dia == HOY and x.inicio == time(19) for x in r.estado.fijadas)
+    antes = s.estado(e).horario.sesiones
+    taller = next(x for x in antes if x.actividad == "Taller" and x.dia > HOY)
+    jueves = HOY + timedelta(days=3)                       # ese día solo hay una sesión del parcial, de 18:00 a 19:00
+    r = s.mover(e, "Taller", taller.dia, jueves, time(19), hora_origen=taller.inicio)
+    assert r.tipo == "aplicada" and any(x.actividad == "Taller" and x.dia == jueves and x.inicio == time(19) for x in r.estado.fijadas)
+    assert [x for x in r.estado.horario.sesiones if x.actividad != "Taller"] == [x for x in antes if x.actividad != "Taller"]   # nada más se mueve
+    ocupado = s.mover(e, "Taller", jueves, HOY, time(19), hora_origen=time(19))
+    assert ocupado.tipo == "rechazada" and "No cabe" in ocupado.mensaje
     pasado = s.mover(e, "Taller", HOY, HOY - timedelta(days=1), None)
     assert pasado.tipo == "rechazada" and "ya pasó" in pasado.mensaje
 
@@ -205,6 +210,18 @@ def test_no_hecha_devuelve_las_horas(con):
     r = noche.no_hecha(e, hecha)
     assert r.tipo == "aplicada" and hecha not in r.estado.horario.sesiones
     assert noche.no_hecha(e, Sesion(actividad="Taller", dia=HOY, inicio=time(6), fin=time(7))).tipo == "rechazada"
+
+
+def test_eliminar_plan_deja_el_estado_vacio(con):
+    """Eliminar el horario borra el plan y lo pendiente, sin llamar al LLM; el estudiante puede crear uno nuevo."""
+    e, s = con_plan(con)
+    s2, llm = servicio(con, BLOQUEO_LARGO)
+    assert s2.mensaje(e, "no puedo").tipo == "confirmacion"
+    r = s2.eliminar_plan(e)
+    assert r.tipo == "eliminado" and r.estado.plan is None and r.estado.horario is None and r.estado.bloques == []
+    assert s.estado(e) == r.estado and tomar_orden_pendiente(con, e) is None and s.confirmar(e, True).tipo == "sin_pendiente"
+    assert s.eliminar_plan(e).tipo == "eliminado"                           # sin plan tampoco falla
+    assert s.crear_plan(e, plan_base(), reemplazar=False).tipo == "aplicada"        # no pide confirmar reemplazo
 
 
 def test_el_redactor_cuenta_solo_de_hoy_en_adelante(con):

@@ -342,6 +342,25 @@ def test_mover_sesion_con_hora(mlp):
     revisar(r.vigente, AHORA)
 
 
+def test_mover_con_hora_de_origen_y_de_destino_no_replanifica(mlp):
+    """Lo que manda el calendario (bloque y hora exactos): el bloque queda donde se pidió, el origen queda libre y nada más se mueve; si choca, se rechaza."""
+    v = vigente_base(mlp)
+    origen = de(v, "Parcial de IA")[0]
+    r = aplicar(v, Orden(accion="mover_sesion", actividad="Parcial de IA", dia_origen=origen.dia, hora_origen=origen.inicio,
+                         dia_destino=date(2026, 11, 7), hora_inicio=time(14)), AHORA, mlp)
+    assert r.tipo == "aplicada"
+    movida = [s for s in r.vigente.fijadas if s.actividad == "Parcial de IA"]
+    assert movida and movida[0].dia == date(2026, 11, 7) and movida[0].inicio == time(14)
+    assert _horas(de(r.vigente, "Parcial de IA")) == 8
+    assert all(s in r.horario.sesiones for s in v.horario.sesiones if not (s.actividad == "Parcial de IA" and s.dia == origen.dia))
+    assert not any(s.dia == origen.dia and s.actividad == "Parcial de IA" for s in r.horario.sesiones)
+    revisar(r.vigente, AHORA)
+    sabado = date(2026, 11, 7)               # a las 9:00 ya hay otras sesiones: no se empuja nada, se rechaza
+    choque = aplicar(v, Orden(accion="mover_sesion", actividad="Parcial de IA", dia_origen=origen.dia, hora_origen=origen.inicio,
+                              dia_destino=sabado, hora_inicio=time(9)), AHORA, mlp)
+    assert choque.tipo == "rechazada" and "No cabe" in choque.mensaje and choque.vigente is None
+
+
 def test_mover_sesion_sin_hora(mlp):
     """Sin hora, la sesión va al primer hueco del destino donde quepa entera."""
     v = vigente_fijo(mlp)
@@ -398,10 +417,12 @@ def test_mover_un_solo_bloque(mlp):
     """Con hora de origen se mueve solo el bloque que la incluye: las sesiones seguidas de la misma actividad van juntas y lo demás del día se queda."""
     v = vigente_fijo(mlp)
     lunes = date(2026, 11, 2)                # parcial de 18:00 a 20:00 (dos sesiones seguidas) y taller de 20:00 a 21:00
-    taller = aplicar(v, Orden(accion="mover_sesion", dia_origen=lunes, hora_origen=time(20), dia_destino=date(2026, 11, 4),
-                              hora_inicio=time(18)), AHORA, mlp)
-    assert taller.tipo == "aplicada" and [(s.actividad, s.inicio) for s in taller.vigente.fijadas] == [("Taller de redes", time(18))]
-    revisar(taller.vigente, AHORA)
+    martes = date(2026, 11, 3)               # lectura de 20:30 a 21:00 al final del día
+    lectura = aplicar(v, Orden(accion="mover_sesion", dia_origen=martes, hora_origen=time(20, 30), dia_destino=date(2026, 11, 7),
+                               hora_inicio=time(14)), AHORA, mlp)
+    assert lectura.tipo == "aplicada" and [(s.actividad, s.inicio) for s in lectura.vigente.fijadas] == [("Lectura", time(14))]
+    assert [s for s in lectura.horario.sesiones if s.dia == martes] == [s for s in v.horario.sesiones if s.dia == martes and s.actividad != "Lectura"]
+    revisar(lectura.vigente, AHORA)
     parcial = aplicar(v, Orden(accion="mover_sesion", actividad="Parcial de IA", dia_origen=lunes, hora_origen=time(19, 30),
                                dia_destino=date(2026, 11, 7), hora_inicio=time(14)), AHORA, mlp)
     assert parcial.tipo == "aplicada"

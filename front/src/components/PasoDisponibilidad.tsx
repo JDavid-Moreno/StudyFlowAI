@@ -197,11 +197,6 @@ export function PasoDisponibilidad({ form, setForm, hoy, onEjemplo, toast }: Pro
 
         <div className="fila-extra">
           <div>
-            <label htmlFor="maxdia">Máximo de horas de estudio por día (opcional)</label>
-            <input type="number" id="maxdia" min={0.5} max={8} step={0.5} placeholder="Sin límite" value={form.maxDia} onChange={(e) => setForm((f) => ({ ...f, maxDia: e.target.value }))} />
-            <small>Entre 0,5 y 8 horas.</small>
-          </div>
-          <div>
             <label htmlFor="dursel">Duración máxima de cada sesión</label>
             <select id="dursel" value={form.duracion} onChange={(e) => setForm((f) => ({ ...f, duracion: +e.target.value as DuracionSesion }))}>
               {DURACIONES.map((m) => (
@@ -209,6 +204,11 @@ export function PasoDisponibilidad({ form, setForm, hoy, onEjemplo, toast }: Pro
               ))}
             </select>
             <small>Una sesión nunca pasa de esta duración. El mínimo es 30 min.</small>
+          </div>
+          <div>
+            <label htmlFor="maxdia">Máximo de horas de estudio por día (opcional)</label>
+            <input type="number" id="maxdia" min={0.5} max={8} step={0.5} placeholder="Sin límite" value={form.maxDia} onChange={(e) => setForm((f) => ({ ...f, maxDia: e.target.value }))} />
+            <small>Entre 0,5 y 8 horas.</small>
           </div>
         </div>
       </div>
