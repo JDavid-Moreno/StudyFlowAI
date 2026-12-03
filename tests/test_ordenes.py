@@ -1,4 +1,4 @@
-"""Pruebas de la capa de órdenes. Ver StudyFlow_CapaOrdenes.ipynb, pasos 2.1, 3.1, 4.1, 5.1 y 7."""
+"""Pruebas de la capa de órdenes. Ver StudyFlow_CapaOrdenes.ipynb, pasos 2.1, 3.1, 4.1, 5.1, 7 y 9.1."""
 import random
 from collections import Counter
 from datetime import date, datetime, time, timedelta
@@ -10,8 +10,8 @@ from studyflow.asignacion import EstadoAsignacion, Prediccion, ResultadoAsignaci
 from studyflow.disponibilidad import BLOQUE_MIN, minutos
 from studyflow.interprete import Orden
 from studyflow.models import Actividad, DisponibilidadDia, Franja, PlanEntrada
-from studyflow.ordenes import (CambioHoras, DESEO, Decision, PlanVigente, REALIDAD, Recorte, ResultadoOrden, _actividad, _asignar, _corte, _cubre,
-                               _dias, _dur, _hora, _horas, _libres, _pasada, _preparar, _rangos_texto, _restar, _resumen, _sumar, _texto_decision,
+from studyflow.ordenes import (CambioHoras, DESEO, Decision, PlanVigente, REALIDAD, Recorte, ResultadoOrden, _actividad, _asignar, _candidatos, _corte, _cubre,
+                               _dias, _dur, _hora, _horas, _libres, _pasada, _preparar, _rangos_texto, _restar, _resumen, _sumar, _tercio, _texto_decision,
                                _traslapan, aplicar, crear_plan, marcar_no_hecha, proponer_recorte, texto_recorte)
 from studyflow.validador import validar
 
@@ -362,11 +362,11 @@ def test_mover_con_hora_de_origen_y_de_destino_no_replanifica(mlp):
 
 
 def test_mover_sesion_sin_hora(mlp):
-    """Sin hora, la sesión va al primer hueco del destino donde quepa entera."""
+    """Sin hora, la sesión va según el tercio de su ventana: el sábado 7 es el segundo de la lectura, así que termina a la mitad del tiempo de estudio (12:00)."""
     v = vigente_fijo(mlp)
     origen = de(v, "Lectura")[0]
     r = aplicar(v, Orden(accion="mover_sesion", actividad="Lectura", dia_origen=origen.dia, dia_destino=date(2026, 11, 7)), AHORA, mlp)
-    assert r.tipo == "aplicada" and r.vigente.fijadas[0].inicio == time(9) and r.vigente.fijadas[0].dia == date(2026, 11, 7)
+    assert r.tipo == "aplicada" and r.vigente.fijadas[0].fin == time(12) and r.vigente.fijadas[0].dia == date(2026, 11, 7)
     revisar(r.vigente, AHORA)
 
 
@@ -509,6 +509,96 @@ def test_marcar_no_hecha(mlp):
     revisar(r.vigente, luego)
     futura = next(s for s in v.horario.sesiones if not _pasada(s, luego))
     assert marcar_no_hecha(v, futura, luego, mlp).tipo == "rechazada"
+
+
+# --- Paso 9.1: mover por chat sin hora (fase 2) -----------------------------------------------------
+def mover_chat(mlp, v: PlanVigente, nombre: str, destino: date, ahora: datetime = AHORA, **kw) -> ResultadoOrden:
+    """Lo que llega del chat sin hora de destino: las sesiones de la actividad del primer día (distinto del destino) en que tiene."""
+    origen = next(s.dia for s in de(v, nombre) if s.dia != destino)
+    return aplicar(v, Orden(accion="mover_sesion", actividad=nombre, dia_origen=origen, dia_destino=destino, **kw), ahora, mlp)
+
+
+def movida(r: ResultadoOrden, nombre: str) -> tuple[time, time]:
+    """Inicio y fin del bloque fijado de esa actividad."""
+    fs = [s for s in r.vigente.fijadas if s.actividad == nombre]
+    return fs[0].inicio, fs[-1].fin
+
+
+def test_tercios_de_la_ventana(mlp):
+    """Los días con tiempo de estudio antes de la entrega se parten en tres; el domingo (sin franjas) no cuenta."""
+    p, entrega = plan_base(), date(2026, 11, 12)
+    assert [_tercio(p, entrega, date(2026, 11, d)) for d in (2, 3, 4, 5, 6, 7, 9, 10, 11)] == [0, 0, 0, 1, 1, 1, 2, 2, 2]
+    assert _tercio(p, date(2026, 11, 5), date(2026, 11, 4)) == 2         # el taller vence el jueves 5: el miércoles es su último tercio
+
+
+def test_candidatos_en_cada_tramo(mlp):
+    """El orden en que se prueban los inicios: desde el principio, desde el final o desde la mitad del tiempo de estudio."""
+    sabado = fr(("09:00", "12:00"), ("14:00", "17:00"))
+    assert _candidatos(sabado, 60, 0)[:2] == [9 * 60, 9 * 60 + 30]
+    assert _candidatos(sabado, 60, 2)[:2] == [16 * 60, 15 * 60 + 30]
+    assert _candidatos(sabado, 60, 1)[0] == 11 * 60                     # la mitad del tiempo de estudio es las 12:00: termina ahí
+    assert _candidatos(fr(("18:00", "21:00")), 60, 1)[0] == 19 * 60     # de 18 a 21 la mitad es 19:30: de 19:00 a 20:00
+
+
+def test_primer_tercio_va_al_inicio(mlp):
+    """Lejos de la entrega, el bloque queda al inicio del tiempo de estudio del día."""
+    v = vigente_base(mlp)
+    r = mover_chat(mlp, v, "Lectura", date(2026, 11, 3))
+    assert r.tipo == "aplicada" and movida(r, "Lectura")[0] == time(18)
+    assert r.mensaje == "Listo: Lectura pasa al martes 3 de noviembre a las 18:00, al inicio de tu tiempo de estudio de ese día."
+    revisar(r.vigente, AHORA)
+
+
+def test_segundo_tercio_va_a_la_mitad(mlp):
+    """En el sábado (franjas de 9 a 12 y de 14 a 17) el bloque termina a las 12:00; entre semana queda de 19:00 a 20:00."""
+    v = vigente_base(mlp)
+    r = mover_chat(mlp, v, "Lectura", date(2026, 11, 7))
+    assert r.tipo == "aplicada" and movida(r, "Lectura")[1] == time(12) and "a la mitad" in r.mensaje
+    revisar(r.vigente, AHORA)
+    r = mover_chat(mlp, v, "Lectura", date(2026, 11, 5))
+    assert r.tipo == "aplicada" and movida(r, "Lectura") == (time(19), time(20))
+    revisar(r.vigente, AHORA)
+
+
+def test_ultimo_tercio_va_al_final(mlp):
+    """Cerca de la entrega, el bloque termina al final del tiempo de estudio del día."""
+    v = vigente_base(mlp)
+    r = mover_chat(mlp, v, "Lectura", date(2026, 11, 10))
+    assert r.tipo == "aplicada" and movida(r, "Lectura")[1] == time(21) and "al final" in r.mensaje
+    revisar(r.vigente, AHORA)
+
+
+def test_si_choca_con_una_fijada_busca_el_mas_cercano(mlp):
+    """El miércoles 4 es el último tercio del taller, pero de 20:00 a 21:00 ya hay una sesión fijada del parcial: el taller queda justo antes."""
+    v = vigente_base(mlp)
+    parcial = next(s for s in de(v, "Parcial de IA") if s.dia == date(2026, 11, 5))
+    fijo = aplicar(v, Orden(accion="mover_sesion", actividad="Parcial de IA", dia_origen=parcial.dia, hora_origen=parcial.inicio,
+                            dia_destino=date(2026, 11, 4), hora_inicio=time(20)), AHORA, mlp)       # desde el calendario
+    assert fijo.tipo == "aplicada"
+    r = mover_chat(mlp, fijo.vigente, "Taller de redes", date(2026, 11, 4))
+    assert r.tipo == "aplicada" and movida(r, "Taller de redes")[1] == time(20)
+    assert all(s in r.vigente.fijadas for s in fijo.vigente.fijadas)
+    revisar(r.vigente, AHORA)
+
+
+def test_con_hora_o_desde_el_calendario_no_cambia(mlp):
+    """Con hora de destino se usa esa hora; con hora de origen y de destino (calendario) no se replanifica nada."""
+    v = vigente_base(mlp)
+    r = mover_chat(mlp, v, "Lectura", date(2026, 11, 10), hora_inicio=time(20))
+    assert r.tipo == "aplicada" and movida(r, "Lectura")[0] == time(20) and r.mensaje == "Listo, tu horario quedó actualizado."
+    s = de(v, "Lectura")[0]
+    d = aplicar(v, Orden(accion="mover_sesion", actividad="Lectura", dia_origen=s.dia, hora_origen=s.inicio,
+                         dia_destino=date(2026, 11, 9), hora_inicio=time(18)), AHORA, mlp)
+    assert d.tipo == "aplicada" and d.mensaje == "Listo: Lectura pasa al lunes 9 de noviembre a las 18:00."
+
+
+def test_hoy_respeta_la_hora_actual(mlp):
+    """Si el destino es hoy y ya pasó parte del tiempo de estudio, el bloque no queda antes de la hora actual ni encima de lo que ya empezó."""
+    v = vigente_base(mlp)
+    tarde = datetime(2026, 11, 3, 19, 10)
+    r = mover_chat(mlp, v, "Lectura", date(2026, 11, 3), ahora=tarde)
+    assert r.tipo == "aplicada" and movida(r, "Lectura")[0] >= time(19, 30) and "al inicio" in r.mensaje
+    revisar(r.vigente, tarde)
 
 
 # --- Paso 5: decisiones ----------------------------------------------------------------------------
