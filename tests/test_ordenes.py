@@ -616,8 +616,8 @@ def test_exceso(mlp):
     """El exceso se mide por fecha límite con la carga acumulada."""
     a = [act("Taller", 4, 13), act("Proyecto", 8, 14)]
     assert _exceso(a, {}) == (0.0, None)
-    assert _exceso(a, {"Taller": 1}) == (0.0, None)                          # 1 h de 13: margen de 1 h 30
-    assert _exceso(a, {"Taller": 2}) == (0.5, date(2026, 11, 6))
+    assert _exceso(a, {"Taller": 1}) == (0.0, None)                          # 1 h de 13: margen de 1 h
+    assert _exceso(a, {"Taller": 2}) == (1.0, date(2026, 11, 6))
     assert _exceso(a, {"Proyecto": 2}) == (0.0, None)                        # 2 h de 27 acumuladas: margen de 2 h
     assert _exceso(a, {"Taller": 1, "Proyecto": 1.5}) == (0.5, date(2026, 11, 10))
 
@@ -632,13 +632,13 @@ def test_plan_nuevo_dentro_del_margen(mlp):
 
 
 def test_plan_nuevo_fuera_del_margen_y_recorte(mlp):
-    """14 h en 12 libres: se abre la decisión con lo que se pasa del margen (30 min), y el recorte quita solo eso."""
+    """14 h en 12 libres: se abre la decisión con lo que se pasa del margen (1 h), y el recorte quita solo eso."""
     r = crear_plan(plan_proyecto(14), AHORA, mlp)
-    assert r.tipo == "decision" and r.decision.faltan_horas == 0.5 and r.decision.fecha_critica == date(2026, 11, 6)
+    assert r.tipo == "decision" and r.decision.faltan_horas == 1 and r.decision.fecha_critica == date(2026, 11, 6)
     recorte = proponer_recorte(r.decision, [], AHORA, mlp)
-    assert recorte.alcanza and [(c.actividad, c.antes, c.despues) for c in recorte.cambios] == [("Proyecto", 14, 13.5)]
-    nuevo = crear_plan(plan_proyecto(13.5), AHORA, mlp)
-    assert nuevo.tipo == "aplicada" and faltan(nuevo.vigente) == {"Proyecto": 1.5}
+    assert recorte.alcanza and [(c.actividad, c.antes, c.despues) for c in recorte.cambios] == [("Proyecto", 14, 13)]
+    nuevo = crear_plan(plan_proyecto(13), AHORA, mlp)
+    assert nuevo.tipo == "aplicada" and faltan(nuevo.vigente) == {"Proyecto": 1}
 
 
 def test_un_cambio_que_queda_dentro_del_margen(mlp):

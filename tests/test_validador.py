@@ -85,22 +85,24 @@ def un_dia_de(n, h):
 
 CASOS_TOL = [
     {"nombre": "12 h: sin margen", "entrada": plan([act("Examen", 4, 12)], dias(0, 3) + un_dia_de(3, "20:30") + dias(4, 10)), "esperado": esp("inviable", [R1])},
-    {"nombre": "12,5 h: dentro del margen", "entrada": plan([act("Examen", 4, 12.5)], dias(0, 3) + un_dia_de(3, "20:30") + dias(4, 10)),
-     "esperado": esp("factible_con_advertencias", [], [R1B])},
+    {"nombre": "12,5 h: margen de 1 h", "entrada": plan([act("Examen", 4, 12.5)], dias(0, 3) + un_dia_de(3, "20:30") + dias(4, 10)), "esperado": esp("factible_con_advertencias", [], [R1B])},
     {"nombre": "13 h: fuera del margen", "entrada": plan([act("Examen", 4, 13)], dias(0, 3) + un_dia_de(3, "20:00") + dias(4, 10)), "esperado": esp("inviable", [R1])},
+    {"nombre": "18 h: margen de 1 h", "entrada": plan([act("Proyecto", 6, 18)], dias(0, 5) + un_dia_de(5, "19:30") + dias(6, 10)), "esperado": esp("inviable", [R1])},
+    {"nombre": "18,5 h: margen de 1 h 30", "entrada": plan([act("Proyecto", 6, 18.5)], dias(0, 5) + un_dia_de(5, "20:00") + dias(6, 10)), "esperado": esp("factible_con_advertencias", [], [R1B])},
     {"nombre": "25 h: margen de 1 h 30", "entrada": plan([act("Proyecto", 8, 25)], dias(0, 10)), "esperado": esp("factible_con_advertencias", [], [R1B])},
     {"nombre": "26 h: margen de 2 h", "entrada": plan([act("Proyecto", 8, 26)], dias(0, 10)), "esperado": esp("factible_con_advertencias", [], [R1B])},
     {"nombre": "26,5 h: fuera del margen", "entrada": plan([act("Proyecto", 8, 26.5)], dias(0, 10)), "esperado": esp("inviable", [R1])},
+    {"nombre": "30 h: margen de 2 h", "entrada": plan([act("Proyecto", 9, 30)], dias(0, 10)), "esperado": esp("inviable", [R1])},
+    {"nombre": "31,5 h: margen de 2 h 30", "entrada": plan([act("Proyecto", 10, 31.5)], dias(0, 9) + un_dia_de(9, "20:00")), "esperado": esp("factible_con_advertencias", [], [R1B])},
+    {"nombre": "32 h: fuera del margen", "entrada": plan([act("Proyecto", 10, 32)], dias(0, 9) + un_dia_de(9, "20:00")), "esperado": esp("inviable", [R1])},
     {"nombre": "La entrega cercana no hereda el margen", "entrada": plan([act("Taller", 3, 10), act("Proyecto", 10, 20)], dias(0, 10)), "esperado": esp("inviable", [R1])},
-    {"nombre": "Margen en dos fechas, la segunda fuera", "entrada": plan([act("Taller", 4, 13), act("Proyecto", 8, 14)], dias(0, 10)),
-     "esperado": esp("inviable", [R1], [R1B])},
-    {"nombre": "Margen en dos fechas, dentro", "entrada": plan([act("Taller", 4, 13), act("Proyecto", 8, 13)], dias(0, 10)),
-     "esperado": esp("factible_con_advertencias", [], [R1B, R1B])},
+    {"nombre": "Margen en dos fechas", "entrada": plan([act("Taller", 4, 13), act("Proyecto", 8, 14)], dias(0, 10)), "esperado": esp("inviable", [R1], [R1B])},
+    {"nombre": "Margen en dos fechas, dentro", "entrada": plan([act("Taller", 4, 13), act("Proyecto", 8, 13)], dias(0, 10)), "esperado": esp("factible_con_advertencias", [], [R1B, R1B])},
 ]
 
 
 def test_tolerancia():
-    assert [tolerancia(c) for c in (0, 5, 12, 12.5, 20, 25, 25.5, 60)] == [0, 0, 0, 1.5, 1.5, 1.5, 2, 2]
+    assert [tolerancia(c) for c in (0, 5, 12, 12.5, 18, 18.5, 25, 25.5, 30, 30.5, 60)] == [0, 0, 0, 1, 1, 1.5, 1.5, 2, 2, 2.5, 2.5]
 
 
 @pytest.mark.parametrize("caso", CASOS_TOL, ids=[c["nombre"] for c in CASOS_TOL])
@@ -111,7 +113,7 @@ def test_casos_con_tolerancia(caso):
 def test_datos_con_tolerancia():
     """El error trae la tolerancia y el exceso, y el recorte sugerido cubre solo el exceso; el aviso dice que esas horas quedarán sin asignar."""
     e = validar(PlanEntrada(**CASOS_TOL[2]["entrada"]), INICIO).errores[0]
-    assert (e.datos["deficit_horas"], e.datos["tolerancia_horas"], e.datos["exceso_horas"]) == (2, 1.5, 0.5)
-    assert sum(x["horas"] for x in e.datos["sugerencia_recorte"]) >= 0.5 and "margen de tolerancia es de 1.5 h" in e.mensaje
+    assert (e.datos["deficit_horas"], e.datos["tolerancia_horas"], e.datos["exceso_horas"]) == (2, 1, 1)
+    assert sum(x["horas"] for x in e.datos["sugerencia_recorte"]) >= 1 and "margen de tolerancia es de 1 h" in e.mensaje
     a = validar(PlanEntrada(**CASOS_TOL[1]["entrada"]), INICIO).advertencias[0]
-    assert a.datos["deficit_horas"] == 1 and a.datos["tolerancia_horas"] == 1.5 and "quedarán sin asignar" in a.mensaje
+    assert a.datos["deficit_horas"] == 1 and a.datos["tolerancia_horas"] == 1 and "quedarán sin asignar" in a.mensaje

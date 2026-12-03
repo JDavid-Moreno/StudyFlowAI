@@ -36,7 +36,7 @@ Tres piezas, de la más simple a la más estricta:
 
 1. **Forma de los datos (Pydantic):** nombres, niveles de prioridad y dificultad, fechas, horas estimadas (hasta 100), franjas horarias sin traslapes y duración de sesión (30 a 240 min, en saltos de 30).
 2. **Capacidad efectiva:** cuántas horas reales de estudio ofrece cada día, contadas en bloques de 30 min y con un máximo diario opcional (hasta 8 h). También alimenta dos entradas del MLP.
-3. **Coherencia:** revisa por fecha límite acumulada que las horas quepan (margen 0) y exige una ventana mínima de 3 días con disponibilidad. En actividades nuevas es un error; en una replanificación, una advertencia.
+3. **Coherencia:** revisa por fecha límite acumulada que las horas quepan, con una **tolerancia** que crece con la carga acumulada hasta esa fecha (sin margen hasta 12 h de carga acumulada, 1 h hasta 18 h, 1 h 30 min hasta 25 h, 2 h hasta 30 h y 2 h 30 min por encima), y exige una ventana mínima de 3 días con disponibilidad. En actividades nuevas es un error; en una replanificación, una advertencia. Si el déficit de una fecha cabe en su tolerancia, el plan queda *factible con advertencias* (`R1B_DENTRO_DE_TOLERANCIA`) y esas horas quedarán sin asignar; si la supera, es el error `R1_CAPACIDAD_INSUFICIENTE`, que trae el exceso sobre el margen (`exceso_horas`), y la sugerencia de recorte cubre solo ese exceso. Una entrega cercana con poca carga no hereda el margen del total.
 
 ### Capa de asignación (`StudyFlow_CapaAsignacion.ipynb`)
 
@@ -47,7 +47,7 @@ Recibe el plan validado y las dos salidas del MLP y devuelve sesiones `(activida
 - Dentro de un tramo el reparto es parejo entre los días y respeta lo ocupado por actividades de mayor prioridad.
 - Lo que no cabe se asigna parcialmente y se reporta como faltante; nunca se fuerza.
 - En una replanificación, lo cumplido o fijado cuenta como ocupado y solo se reparten las horas pendientes.
-- Se prueba con casos escritos a mano y con 1732 planes aleatorios factibles, en los que ninguna sesión viola la disponibilidad ni la fecha límite.
+- Se prueba con casos escritos a mano (14 de ellos rodean cada escalón de la tolerancia) y con 1732 planes aleatorios factibles sin déficit, en los que ninguna sesión viola la disponibilidad ni la fecha límite.
 
 ### Capa del LLM (`StudyFlow_CapaLLM.ipynb`)
 
@@ -95,13 +95,14 @@ El intérprete convierte el mensaje en una orden, pero una orden por sí sola no
   - `intercambiar_sesiones` cambia de lugar dos bloques de actividades distintas: cada uno empieza donde empezaba el otro y conserva su duración. Solo se pide desde el calendario, no por chat. Si los bloques duran distinto, el más largo solo cabe si el tiempo que ocupa de más está libre; si choca con otra sesión se rechaza. También se rechaza si algún bloque ya empezó, si un destino pasa de la fecha límite, se sale del tiempo disponible o supera el máximo diario, o si hay una decisión pendiente. Los dos bloques quedan fijados y nada más se mueve ni se replanifica.
   - Se rechaza, con un mensaje claro, lo que no tiene sentido (un nombre repetido, bloquear donde no había tiempo, mover a un día sin espacio o a una fecha posterior a la entrega) y entonces el plan queda igual.
 - **Reintento antes de declarar que no alcanza:** la asignación atiende las actividades en el orden de prioridad del MLP, y una prioritaria puede ocupar los primeros días y dejar sin espacio a otra que vence antes, aunque el validador diga que todo cabe. Antes de molestar al estudiante, la capa adelanta la actividad incompleta y reintenta; como último recurso ordena por fecha límite. En 283 planes aleatorios que el validador acepta, el orden del MLP solo dejaba algo incompleto en 5 (cerca del 2 %), y el reintento resolvió los 5. El resumen sigue mostrando la prioridad que dio el MLP.
-- **Decisión pendiente:** si lo pedido no cabe, la capa no fuerza nada y devuelve una `Decision` con el plan propuesto, cuánto falta y antes de qué fecha.
+- **Tolerancia:** si después de asignar queda algo sin asignar pero, por cada fecha límite, cabe en la tolerancia de su carga acumulada (la misma del validador), el plan **se aplica** y cada actividad incompleta lleva un aviso (*Proyecto quedó con 1 h sin asignar: no cabía todo, pero está dentro del margen de tolerancia. Si abres más tiempo antes del viernes 6 de noviembre, se completa.*). Entre los resultados de la asignación (orden del MLP, reintento, orden por fecha y respaldo) gana el que deja menos horas por encima del margen, para que lo que falte quede en una actividad que sí tiene margen. Esto vale para el primer plan, cada orden y el botón *no la hice*.
+- **Decisión pendiente:** si lo pedido no cabe ni con la tolerancia, la capa no fuerza nada y devuelve una `Decision` con el plan propuesto, cuánto falta **por encima del margen** y antes de qué fecha.
   - Un cambio que el estudiante pidió (horas, fecha, actividad nueva, límites, mover) se puede **cancelar**. Un bloqueo o una sesión no hecha ya ocurrieron, así que solo se ofrece abrir tiempo o recortar.
   - **Abrir tiempo:** la capa pregunta qué días y horas agregar. Mientras la decisión esté pendiente, toda orden se aplica sobre el plan propuesto, de modo que *el domingo puedo de 9 a 13* se suma al bloqueo.
-  - **Recortar:** quita horas, en bloques de 30 min, a las actividades **no protegidas** que vencen hasta la fecha crítica, empezando por la de menor prioridad del MLP. Antes de confirmar, la API muestra el recorte exacto.
+  - **Recortar:** quita horas, en bloques de 30 min, a las actividades **no protegidas** que vencen hasta la fecha crítica, empezando por la de menor prioridad del MLP, y se detiene apenas el plan queda dentro del margen (con 14 h en 12 h libres deja 13 h, no 12 h). Antes de confirmar, la API muestra el recorte exacto.
   - La decisión vence a los 30 minutos, igual que la orden pendiente, y la API la guarda en la tabla `decision_pendiente`.
 - **Qué devuelve:** un `ResultadoOrden` con su tipo (`aplicada`, `decision`, `pregunta`, `cancelada`, `rechazada` o `consulta`), el mensaje, el plan nuevo, el horario y los avisos. Todos los textos los escribe el código, nunca el LLM.
-- **Pruebas:** 54 en `tests/test_ordenes.py`, todas con el MLP real (las que salen de los pasos del notebook, una que comprueba que el reintento resuelve siempre lo que deja incompleto el orden del MLP una que comprueba que mover con hora de origen y de destino no replanifica y 8 de la regla de los tercios: los tercios y el orden de los candidatos, inicio, mitad y final, el choque con una sesión fijada, con hora o desde el calendario sin cambios, y hoy sin quedar antes de la hora actual). Cubren las utilidades, la creación del plan, cada orden, la decisión pendiente y 60 secuencias aleatorias de 8 órdenes con el reloj avanzando (464 órdenes: 335 aplicadas, 118 rechazadas, 10 decisiones y 1 cancelación). Después de cada una se comprueba que el plan cumple todas las reglas y que el historial no se perdió, y que un rechazo no cambia nada. El notebook incluye un ejemplo completo paso a paso: bloquear de martes a viernes, no alcanzar, recortar protegiendo el parcial y mover sus sesiones al domingo.
+- **Pruebas:** 59 en `tests/test_ordenes.py`, todas con el MLP real (las que salen de los pasos del notebook, una que comprueba que el reintento resuelve siempre lo que deja incompleto el orden del MLP una que comprueba que mover con hora de origen y de destino no replanifica y 8 de la regla de los tercios: los tercios y el orden de los candidatos, inicio, mitad y final, el choque con una sesión fijada, con hora o desde el calendario sin cambios, y hoy sin quedar antes de la hora actual, y 5 de la tolerancia: el exceso por fecha, un plan dentro del margen que se aplica con aviso, uno fuera con su decisión y su recorte, un cambio que entra en el margen y un plan sin déficit sin avisos). `revisar` exige que lo que falte quepa en la tolerancia de cada fecha, así que las secuencias aleatorias también cubren planes dentro del margen. Cubren las utilidades, la creación del plan, cada orden, la decisión pendiente y 60 secuencias aleatorias de 8 órdenes con el reloj avanzando (464 órdenes: 335 aplicadas, 118 rechazadas, 10 decisiones y 1 cancelación). Después de cada una se comprueba que el plan cumple todas las reglas y que el historial no se perdió, y que un rechazo no cambia nada. El notebook incluye un ejemplo completo paso a paso: bloquear de martes a viernes, no alcanzar, recortar protegiendo el parcial y mover sus sesiones al domingo.
 
 ### API (`studyflow/api.py` y `studyflow/servicio.py`)
 
@@ -134,7 +135,7 @@ Las respuestas traen un `tipo` (`confirmacion`, `confirmar_reemplazo`, `aplicada
 - **Límites** (en memoria, por lo que la API debe correr con **un solo proceso**): 10 peticiones por minuto por estudiante (429), 20 estudiantes nuevos por hora por IP y 500 llamadas al LLM por día en total. Superado el tope del LLM, el chat no puede interpretar y el redactor usa su plantilla; el resto de la API sigue funcionando.
 - **CORS** solo para los orígenes de `STUDYFLOW_CORS` (por defecto el servidor de desarrollo del front, `http://localhost:5173`).
 
-**Pruebas:** `tests/test_servicio.py` (17) prueba la lógica con el MLP real, un predictor fijo y un LLM guionado; `tests/test_api.py` (10, más 1 con el LLM real) prueba las rutas con una base en memoria: identificación, límites, validaciones (422), reemplazo de plan, mover un bloque, intercambiar, chat con confirmación y los errores.
+**Pruebas:** `tests/test_servicio.py` (24, 7 de ellas con el ejemplo con margen del front, uno por cada día de la semana) prueba la lógica con el MLP real, un predictor fijo y un LLM guionado; `tests/test_api.py` (10, más 1 con el LLM real) prueba las rutas con una base en memoria: identificación, límites, validaciones (422), reemplazo de plan, mover un bloque, intercambiar, chat con confirmación y los errores.
 
 ### Interfaz (`front/`)
 
@@ -142,7 +143,7 @@ Es la página que usa el estudiante, hecha con React, TypeScript y Vite (sin má
 
 La página va en tres pasos:
 
-1. **Disponibilidad:** rango de fechas (hasta 30 días), días de estudio y una o varias franjas por día, con un botón para repetir la semana en las siguientes, la duración máxima de cada sesión y el máximo de horas por día (opcional, entre 0,5 y 8).
+1. **Disponibilidad:** rango de fechas (hasta 30 días), días de estudio y una o varias franjas por día, con un botón para repetir la semana en las siguientes, la duración máxima de cada sesión y el máximo de horas por día (opcional, entre 0,5 y 8). Dos botones rellenan el formulario: *Rellenar con un ejemplo* (un plan que cabe, desde hoy) y *Ejemplo con margen* (desde mañana, un proyecto al que le falta 1 h: se crea igual, con el aviso y la hora en *Sin asignar*). Las horas de hoy que ya pasaron no cuentan: el servidor planifica desde la próxima media hora.
 2. **Actividades:** nombre, fecha límite, horas estimadas (0,5 a 100), prioridad y dificultad. Antes de enviar, el front avisa de lo que el validador rechazaría (nombres repetidos, fechas ya pasadas, menos de 3 días con disponibilidad antes de la entrega, franjas traslapadas, horas fuera de rango); que las horas quepan lo decide la API.
 3. **Horario:** calendario semanal con una pieza por bloque, un color por actividad, botones *Anterior* y *Siguiente* para recorrer las semanas del plan (cada una rotulada, por ejemplo *Semana 2 · 7-13 dic*), indicadores de la semana visible (horas planificadas y día más cargado), los avisos de la API y, si algo quedó sin asignar, un acceso directo al asistente para resolverlo.
 
@@ -317,13 +318,13 @@ uv run pytest -v                           # lo mismo, una línea por prueba
 uv run pytest tests/test_flujo.py -v       # solo el flujo completo
 ```
 
-El resultado esperado es `352 passed, 38 deselected`. Los 38 `deselected` no son un error: son las pruebas con el **LLM real**, que se apartan por defecto porque necesitan la clave de OpenAI, gastan saldo y el LLM no siempre responde igual.
+El resultado esperado es `380 passed, 38 deselected`. Los 38 `deselected` no son un error: son las pruebas con el **LLM real**, que se apartan por defecto porque necesitan la clave de OpenAI, gastan saldo y el LLM no siempre responde igual.
 
 | Archivo                     | Qué prueba                                                                                           |
 |-----------------------------|------------------------------------------------------------------------------------------------------|
 | `test_models.py`            | Forma de los datos (Pydantic)                                                                        |
 | `test_disponibilidad.py`    | Capacidad efectiva por día                                                                           |
-| `test_validador.py`         | Las reglas de coherencia, con 20 casos                                                               |
+| `test_validador.py`         | Las reglas de coherencia, con 20 casos, y la tolerancia con 14 casos alrededor de cada escalón       |
 | `test_asignacion.py`        | Funciones auxiliares, 17 casos y 1732 planes aleatorios que no violan ninguna restricción            |
 | `test_llm.py`, `test_interprete.py`, `test_redactor.py` | Cliente, intérprete (36 casos que cubren las 13 acciones, rangos de varios días, mover un solo bloque, decisiones pendientes y puertas de seguridad, y 8 pruebas del contexto del plan: el número del día, el prompt con las entregas y los días, y actividades por una parte del nombre) y redactor, todo con un LLM simulado |
 | `test_mlp.py`               | Entradas del MLP calculadas a mano y predicciones con la red guardada                                |
@@ -388,7 +389,7 @@ Para que funcionen:
 uv run pytest -m llm_real -v -s      # -s muestra los textos que escribe el LLM
 ```
 
-Para correr **todo junto** (las 352 normales y las 38 reales): `uv run pytest -m ""`.
+Para correr **todo junto** (las 380 normales y las 38 reales): `uv run pytest -m ""`.
 
 Qué tener presente:
 
@@ -413,7 +414,7 @@ Las secciones de arriba describen el sistema tal como está hoy: cada punto de e
 | 2     | Semanas del calendario                   | Botones *Anterior* y *Siguiente* para recorrer las semanas del plan, cada una rotulada de forma entendible (por ejemplo *Semana 1 · 1-6 dic*).                                                       | **Hecho** |
 | 3     | Mover bloques a la hora elegida          | Desde el calendario, el bloque queda donde se suelta (hora redondeada a 30 min) y no se replanifica nada más. Por chat, sin hora, el bloque va al inicio, a la mitad o al final del tiempo de estudio del día según el tercio de la ventana de la actividad. | **Hecho** |
 | 4     | Dependencias del front                   | Vite sube a 6.4.6 y `npm audit` queda en 0 vulnerabilidades.                                                                                                                                         | **Hecho** |
-| 5     | Tolerancia de factibilidad               | Hoy el margen es 0: si las actividades suman 21 h y hay 20 h libres, no caben. Se aceptará una tolerancia pequeña, escalonada por el total de horas: sin tolerancia hasta 12 h, hasta 1 h 30 min entre 12 y 25 h y hasta 2 h sobre 25 h. La hora que no cabe queda sin asignar, con una nota, y el tiempo libre se ve en blanco en el calendario para que el estudiante agregue algo más. | Pendiente |
+| 5     | Tolerancia de factibilidad               | Antes el margen era 0: con 21 h de trabajo y 20 h libres el plan no cabía. Ahora hay una tolerancia por fecha límite, según la carga acumulada: sin margen hasta 12 h de carga acumulada, 1 h hasta 18 h, 1 h 30 min hasta 25 h, 2 h hasta 30 h y 2 h 30 min por encima. Lo que no cabe queda sin asignar, con un aviso, y una decisión solo pide lo que se pasa del margen. | **Hecho** |
 | 6     | El LLM entiende el contexto del plan     | El intérprete recibe un resumen del plan (actividades, fechas límite y días con tiempo de estudio) y entiende el número del día (*el viernes 27*), una actividad por una parte del nombre o por su entrega, y un día que no coincide con el número pide aclaración. | **Hecho** |
 | 7     | Actividades con entrega a 1 o 2 días     | Hoy el validador las rechaza (ventana mínima de 3 días). Una capa nueva, antes del MLP, las revisará junto con el tiempo disponible y les asignará las primeras horas libres; al MLP solo llegará lo demás. **El MLP no cambia ni se reentrena**: sigue pensado para 3 días o más. | Pendiente |
 | 8     | Retroalimentación de los estudiantes     | Al final del horario se preguntará *¿te sirvió este horario?* y habrá un botón *Ya quedó*. Se guardarán las entradas del MLP, sus salidas y el reparto final, sin nombres de actividad. El MLP no se reentrena por ahora: el aprendizaje, si se hace, será fuera de línea, en un notebook. | Pendiente |

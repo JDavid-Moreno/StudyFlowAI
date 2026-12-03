@@ -31,8 +31,8 @@ class Resultado(BaseModel):
     advertencias: list[Hallazgo]
 
 
-TOLERANCIA = ((12, 0.0), (25, 1.5))     # (carga acumulada hasta, horas que se aceptan sin asignar)
-TOLERANCIA_MAXIMA = 2.0                 # por encima de 25 h de carga acumulada
+TOLERANCIA = ((12, 0.0), (18, 1.0), (25, 1.5), (30, 2.0))     # (carga acumulada hasta, horas que se aceptan sin asignar)
+TOLERANCIA_MAXIMA = 2.5                                         # por encima de 30 h de carga acumulada
 
 
 def tolerancia(carga: float) -> float:
