@@ -125,30 +125,14 @@ def test_tope_diario_del_llm(tmp_path):
     assert llm.llamadas == ["Redaccion"]
 
 
-def test_eliminar_plan_por_http(tmp_path):
-    """DELETE /plan borra el horario, y el mismo identificador puede crear otro sin que pida reemplazo."""
-    c, _ = cliente(tmp_path)
-    with c:
-        h = nuevo(c)
-        assert c.post("/plan", json={"plan": plan_json()}, headers=h).json()["tipo"] == "aplicada"
-        r = c.delete("/plan", headers=h)
-        assert r.status_code == 200 and r.json()["tipo"] == "eliminado" and r.json()["estado"]["plan"] is None
-        assert c.get("/estado", headers=h).json()["plan"] is None
-        assert c.delete("/plan", headers=h).json()["tipo"] == "eliminado"
-        assert c.delete("/plan").status_code == 422 and c.delete("/plan", headers={"X-Estudiante-Id": "no-existe"}).status_code == 404
-        assert c.post("/plan", json={"plan": plan_json()}, headers=h).json()["tipo"] == "aplicada"
-
-
 def test_cors_solo_para_el_front(tmp_path):
     """El navegador solo deja llamar a la API desde el origen del front."""
     c, _ = cliente(tmp_path, origenes=["http://localhost:5173"])
     with c:
         bien = c.options("/estado", headers={"Origin": "http://localhost:5173", "Access-Control-Request-Method": "GET"})
-        borrar = c.options("/plan", headers={"Origin": "http://localhost:5173", "Access-Control-Request-Method": "DELETE"})
         mal = c.options("/estado", headers={"Origin": "http://otro.com", "Access-Control-Request-Method": "GET"})
     assert bien.headers.get("access-control-allow-origin") == "http://localhost:5173"
     assert "access-control-allow-origin" not in mal.headers
-    assert borrar.status_code == 200 and "DELETE" in borrar.headers["access-control-allow-methods"]
 
 
 @pytest.mark.llm_real

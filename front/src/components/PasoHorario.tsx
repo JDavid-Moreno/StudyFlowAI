@@ -1,8 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type { DragEvent, MouseEvent as ReactMouseEvent } from 'react';
 import type { Bloque, Estado } from '../api/tipos';
-import { DIAS, ahoraMin, diaCorto, etiqueta, etiquetaL, fecha, fmtH, hm, rotuloRango, sumaDias, toMin, toStr } from '../utils/fechas';
-
+import { DIAS, MESESL, ahoraMin, diaCorto, etiqueta, etiquetaL, fecha, fmtH, hm, sumaDias, toMin, toStr } from '../utils/fechas';
 import {
   COLORES, type Contexto, claveBloque, duracion, indiceColor, opcionesDia, opcionesHora, razonDia, razonIntercambio, semanasPlan, yaEmpezo,
 } from '../utils/horario';
@@ -19,7 +18,6 @@ interface Props {
   onMover: (b: Bloque, dia: string, horaInicio: string | null) => void;
   onIntercambiar: (a: Bloque, b: Bloque) => void;
   onNoHecha: (b: Bloque) => void;
-  onEliminar: () => void;
 }
 
 /** Alto de una hora en el calendario (en px). */
@@ -36,8 +34,6 @@ export function PasoHorario(p: Props) {
   const [swap, setSwap] = useState<Bloque | null>(null);
   const [arrastrando, setArrastrando] = useState<Bloque | null>(null);
   const [zona, setZona] = useState<Zona>(null);
-  /** Píxeles entre el borde superior de la sesión y el punto donde el estudiante la agarró. */
-  const agarre = useRef(0);
 
   const ctx: Contexto = { plan, bloques: estado.bloques, hoy, ahora: ahoraMin() };
   const semana = Math.min(sem, lunes.length - 1);
@@ -63,15 +59,6 @@ export function PasoHorario(p: Props) {
   const top = Object.entries(porDia).sort((a, b) => b[1] - a[1])[0];
   const faltantes = (estado.horario?.actividades ?? []).filter((a) => a.horas_faltantes > 0);
 
-  // Rango de horas de la semana visible: de una hora antes de la primera sesión a una hora después de la última.
-  const minutos = bsSemana.flatMap((b) => [toMin(b.inicio), toMin(b.fin)]);
-  let h0 = minutos.length ? Math.max(0, Math.floor(Math.min(...minutos) / 60) - 1) : 8;
-  let h1 = minutos.length ? Math.min(24, Math.ceil(Math.max(...minutos) / 60) + 1) : 18;
-  if (h1 - h0 < 6) { h1 = Math.min(24, h0 + 6); h0 = h1 - 6; }
-  const nHoras = h1 - h0;
-  const alto = nHoras * PX_HORA;
-  const y = (min: number) => ((min - h0 * 60) / 60) * PX_HORA;
-
   // --- Acciones con confirmación (la API aplica de una vez) ---
   const pedirMover = (b: Bloque, dia: string, ini: number | null) =>
     p.confirmar({
@@ -83,9 +70,7 @@ export function PasoHorario(p: Props) {
             <div>De: {etiquetaL(b.dia)} · {b.inicio} - {b.fin}</div>
             <div>A: {etiquetaL(dia)}{ini != null ? ` · ${toStr(ini)} - ${toStr(ini + duracion(b))}` : ' (el primer hueco libre)'}</div>
           </div>
-          <p style={{ marginTop: 10 }}>
-            Quedará fijada: el sistema no la moverá al replanificar.{ini != null && ' El resto de tu horario no cambia.'}
-          </p>
+          <p style={{ marginTop: 10 }}>Quedará fijada: el sistema no la moverá al replanificar.</p>
         </>
       ),
       ok: 'Mover',
@@ -119,30 +104,11 @@ export function PasoHorario(p: Props) {
       onOk: () => p.onNoHecha(b),
     });
 
-  const pedirEliminar = () =>
-    p.confirmar({
-      titulo: '¿Eliminar tu horario?',
-      contenido: <p>Se borran tu horario, tus actividades y los cambios que tengas pendientes. No se puede deshacer. Después podrás crear uno nuevo desde el formulario.</p>,
-      ok: 'Sí, eliminar',
-      cancelar: 'Volver',
-      onOk: p.onEliminar,
-    });
-
   const moverADia = (b: Bloque, dia: string) => {
-    if (dia === b.dia) return p.toast('Ya está en ese día. Suéltala en la columna del día, a la hora que quieras.', 'warn');
+    if (dia === b.dia) return p.toast('Ya está en ese día. Con un clic en la sesión eliges otra hora.', 'warn');
     const r = razonDia(ctx, b, dia);
     if (r) return p.toast(r, 'err');
     pedirMover(b, dia, null);
-  };
-
-  /** Hora de inicio (múltiplo de 30 min) donde queda la sesión al soltarla en la columna de un día: la más cercana a donde se suelta entre las que caben. */
-  const horaSuelta = (e: DragEvent<HTMLDivElement>, b: Bloque, dia: string): number | null => {
-    const col = e.currentTarget;
-    if (!col.classList.contains('col-dia')) return null;
-    const bruto = h0 * 60 + ((e.clientY - col.getBoundingClientRect().top - agarre.current) / PX_HORA) * 60;
-    const pedida = Math.round(bruto / 30) * 30;
-    const posibles = opcionesHora(ctx, b, dia);
-    return posibles.length ? posibles.reduce((m, t) => (Math.abs(t - pedida) < Math.abs(m - pedida) ? t : m)) : null;
   };
 
   // --- Arrastrar y soltar ---
@@ -156,12 +122,8 @@ export function PasoHorario(p: Props) {
       const r = razonIntercambio(ctx, arrastrando, b);
       setZona({ dia, sesion: clave, ok: !r, titulo: r ?? 'Soltar para intercambiarlas' });
     } else {
-      const enColumna = e.currentTarget.classList.contains('col-dia');
-      const h = horaSuelta(e, arrastrando, dia);
-      const r = enColumna
-        ? h == null ? razonDia(ctx, arrastrando, dia) ?? 'Aquí no cabe.' : null
-        : dia === arrastrando.dia ? 'Ya está en ese día.' : razonDia(ctx, arrastrando, dia);
-      setZona({ dia, ok: !r, titulo: r ?? (h != null ? `Soltar para moverla a las ${toStr(h)}` : 'Soltar para moverla al primer hueco libre') });
+      const r = dia === arrastrando.dia ? 'Ya está en ese día.' : razonDia(ctx, arrastrando, dia);
+      setZona({ dia, ok: !r, titulo: r ?? 'Soltar para moverla al primer hueco libre' });
     }
   };
   const alSoltar = (e: DragEvent<HTMLDivElement>, dia: string) => {
@@ -172,11 +134,8 @@ export function PasoHorario(p: Props) {
     if (!a) return;
     const clave = (e.target as HTMLElement).closest<HTMLElement>('.sesion')?.dataset.clave;
     const b = clave && clave !== claveBloque(a) ? estado.bloques.find((x) => claveBloque(x) === clave) : undefined;
-    if (b) return pedirIntercambio(a, b);
-    const h = horaSuelta(e, a, dia);
-    if (h != null) return pedirMover(a, dia, h);
-    if (e.currentTarget.classList.contains('col-dia')) return p.toast(razonDia(ctx, a, dia) ?? 'Aquí no cabe.', 'err');
-    moverADia(a, dia);
+    if (b) pedirIntercambio(a, b);
+    else moverADia(a, dia);
   };
 
   const claseZona = (d: string) => (zona && zona.dia === d && !zona.sesion ? (zona.ok ? 'dz-ok' : 'dz-mal') : '');
@@ -201,12 +160,17 @@ export function PasoHorario(p: Props) {
     setPop({ b, x: Math.max(10, x), y: Math.max(10, Math.min(r.top, window.innerHeight - 330)) });
   };
 
-  const iniSem = dias.find((d) => d >= primero) ?? dias[0];
-  const finSem = [...dias].reverse().find((d) => d <= ultimo) ?? dias[6];
-  const rotuloSemana = `Semana ${semana + 1} · ${rotuloRango(iniSem, finSem)}`;
-  const subtitulo = lunes.length > 1
-    ? `Semana ${semana + 1} de ${lunes.length}. Con las flechas del calendario ves las demás.`
-    : rotuloSemana;
+  // Rango de horas de la semana visible: de una hora antes de la primera sesión a una hora después de la última.
+  const minutos = bsSemana.flatMap((b) => [toMin(b.inicio), toMin(b.fin)]);
+  let h0 = minutos.length ? Math.max(0, Math.floor(Math.min(...minutos) / 60) - 1) : 8;
+  let h1 = minutos.length ? Math.min(24, Math.ceil(Math.max(...minutos) / 60) + 1) : 18;
+  if (h1 - h0 < 6) { h1 = Math.min(24, h0 + 6); h0 = h1 - 6; }
+  const nHoras = h1 - h0;
+  const alto = nHoras * PX_HORA;
+  const y = (min: number) => ((min - h0 * 60) / 60) * PX_HORA;
+
+  const d0 = fecha(dias[0]), d6 = fecha(dias[6]);
+  const subtitulo = `Semana del ${d0.getDate()} al ${d6.getDate()} de ${MESESL[d6.getMonth()]}`;
 
   return (
     <section className="bloque" id="s-hor">
@@ -249,9 +213,9 @@ export function PasoHorario(p: Props) {
         <div className="tarjeta">
           <div className="semana-cab">
             <div className="nav-sem">
-              <button onClick={() => { setSem(Math.max(0, semana - 1)); setPop(null); }} disabled={semana === 0} aria-label="Semana anterior">‹ Anterior</button>
-              <h3 id="cal-titulo">{rotuloSemana}</h3>
-              <button onClick={() => { setSem(Math.min(lunes.length - 1, semana + 1)); setPop(null); }} disabled={semana === lunes.length - 1} aria-label="Semana siguiente">Siguiente ›</button>
+              <button onClick={() => { setSem(Math.max(0, semana - 1)); setPop(null); }} disabled={semana === 0} aria-label="Semana anterior">‹</button>
+              <h3 id="cal-titulo">Semana</h3>
+              <button onClick={() => { setSem(Math.min(lunes.length - 1, semana + 1)); setPop(null); }} disabled={semana === lunes.length - 1} aria-label="Semana siguiente">›</button>
             </div>
             <div className="leyenda" id="leyenda">
               {plan.actividades.map((a, i) => (
@@ -265,7 +229,7 @@ export function PasoHorario(p: Props) {
           <div className="consejo" id="consejo">
             {swap
               ? 'Elige la sesión con la que quieres intercambiar. Esc para cancelar.'
-              : 'Arrastra una sesión a otro día u hora y queda donde la sueltes, o encima de otra para intercambiarlas. Con un clic eliges la hora. Las sesiones con borde punteado están fijadas (las moviste tú).'}
+              : 'Arrastra una sesión a otro día para moverla, o encima de otra para intercambiarlas. Con un clic eliges la hora. Las sesiones con borde punteado están fijadas (las moviste tú).'}
           </div>
 
           <div className="cal-scroll">
@@ -329,7 +293,7 @@ export function PasoHorario(p: Props) {
                             role="button"
                             title={`${b.actividad} · ${hm(b.inicio)}–${hm(b.fin)}`}
                             aria-label={`${b.actividad} ${hm(b.inicio)} a ${hm(b.fin)}`}
-                            onDragStart={(e) => { setPop(null); setArrastrando(b); agarre.current = e.clientY - e.currentTarget.getBoundingClientRect().top; e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', k); }}
+                            onDragStart={(e) => { setPop(null); setArrastrando(b); e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', k); }}
                             onDragEnd={() => { setArrastrando(null); setZona(null); }}
                             onClick={(e) => clicSesion(e, b)}
                             onKeyDown={(e) => { if (e.key === 'Enter') clicSesion(e as unknown as ReactMouseEvent<HTMLDivElement>, b); }}
@@ -359,10 +323,6 @@ export function PasoHorario(p: Props) {
                 <p>Todo está asignado.</p>
               )}
             </div>
-          </div>
-
-          <div className="acciones">
-            <button className="btn btn-principal" onClick={pedirEliminar}>Eliminar horario</button>
           </div>
         </div>
       </div>
