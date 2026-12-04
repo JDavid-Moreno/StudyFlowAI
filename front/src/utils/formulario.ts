@@ -182,3 +182,24 @@ export function formularioEjemplo(hoy: string): Formulario {
     duracion: 90,
   };
 }
+
+/**
+ * Ejemplo que no cabe por 1 h, dentro del margen de tolerancia (1 h 30 min con 12 a 25 h de carga): el horario se crea igual y avisa
+ * la hora que quedó sin asignar. Empieza mañana para que no dependa de la hora en que se pruebe.
+ */
+export function formularioEjemploMargen(hoy: string): Formulario {
+  const base = formularioEjemplo(sumaDias(hoy, 1));
+  const dias = Object.keys(base.disp).sort();
+  let horas = 0;
+  let k = 0;
+  while (horas < 12) horas += base.disp[dias[k++]].reduce((t, [a, b]) => t + (toMin(b) - toMin(a)) / 60, 0);
+  const entrega = (n: number) => sumaDias(dias[n - 1], 1);
+  return {
+    ...base,
+    actividades: [
+      { nombre: 'Proyecto final', prioridad: 'alta', dificultad: 'alta', fecha: entrega(k), horas: String(horas + 1) },
+      { nombre: 'Taller Bases de Datos', prioridad: 'media', dificultad: 'media', fecha: entrega(k + 3), horas: '3' },
+      { nombre: 'Lectura inglés', prioridad: 'baja', dificultad: 'baja', fecha: entrega(k + 5), horas: '2' },
+    ],
+  };
+}

@@ -465,8 +465,9 @@ def test_planes_aleatorios_se_guardan_y_recuperan_sin_diferencias():
     ultimo, guardados = {}, 0
     for _ in range(1000):
         p = plan_aleatorio()
-        if validar(p, INICIO).estado == Estado.INVIABLE:
-            continue
+        v = validar(p, INICIO)
+        if v.estado == Estado.INVIABLE or any(a.codigo == "R1B_DENTRO_DE_TOLERANCIA" for a in v.advertencias):
+            continue                # los mismos planes que antes de la tolerancia de la fase 2
         r = asignar(p, [prediccion_aleatoria() for _ in p.actividades], INICIO)
         fijadas = [s for s in r.sesiones if rng_fijadas.random() < 0.2]
         e = rng.choice(estudiantes)

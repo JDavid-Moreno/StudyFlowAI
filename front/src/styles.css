@@ -38,7 +38,7 @@ section.bloque{padding:36px 0 8px}
 .num{width:32px;height:32px;border-radius:50%;background:var(--azul);color:#fff;font-weight:700;display:grid;place-items:center;font-size:15px;flex:none}
 .titulo-bloque h2{font-size:21px;font-weight:700}
 .titulo-bloque p{font-size:14px;color:var(--texto-suave)}
-.titulo-bloque .der{margin-left:auto}
+.titulo-bloque .der{margin-left:auto;display:flex;gap:4px;flex-wrap:wrap;justify-content:flex-end}
 
 .tarjeta{background:var(--blanco);border:1px solid var(--borde);border-radius:16px;padding:22px;box-shadow:0 2px 6px rgba(30,34,64,.04)}
 

@@ -433,8 +433,9 @@ def test_planes_aleatorios():
         if not d["disponibilidad"]:
             continue
         p = PlanEntrada(**d)
-        if validar(p, INICIO).estado == Estado.INVIABLE:
-            continue
+        v = validar(p, INICIO)
+        if v.estado == Estado.INVIABLE or any(a.codigo == "R1B_DENTRO_DE_TOLERANCIA" for a in v.advertencias):
+            continue                # los que entran solo por la tolerancia de la fase 2 se prueban en la capa de órdenes
         factibles += 1
         verificar(d, asignar(p, [prediccion_aleatoria() for _ in p.actividades], INICIO), INICIO)
     assert factibles == 1732    # mismo número que en el notebook

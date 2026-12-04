@@ -231,3 +231,34 @@ def test_el_redactor_cuenta_solo_de_hoy_en_adelante(con):
     assert manana.mensaje(e, "¿qué tengo?").tipo == "consulta"
     assert llm.llamadas == ["OrdenLLM", "Redaccion"] and "lunes 2 de noviembre" not in llm.contenidos[-1] \
         and "martes 3 de noviembre" in llm.contenidos[-1]
+
+
+# --- Fase 2: el ejemplo del front que cabe en el margen de tolerancia ------------------------------
+PLANTILLA = [[("18:00", "21:00")], [("14:00", "17:00")], [("18:00", "21:00")], [("14:00", "18:00")], [("14:00", "19:00")],
+             [("09:00", "13:00"), ("15:00", "17:00")], []]      # la de formularioEjemplo en front/src/utils/formulario.ts (0 = lunes)
+
+
+def ejemplo_margen(hoy: date) -> PlanEntrada:
+    """Lo mismo que formularioEjemploMargen: desde mañana, un proyecto al que le falta 1 h y dos actividades holgadas."""
+    disp = {d: PLANTILLA[d.weekday()] for d in (hoy + timedelta(days=i) for i in range(1, 15)) if PLANTILLA[d.weekday()]}
+    dias_ = sorted(disp)
+    horas = k = 0
+    while horas < 12:
+        horas += sum((int(b[:2]) * 60 + int(b[3:]) - int(a[:2]) * 60 - int(a[3:])) / 60 for a, b in disp[dias_[k]])
+        k += 1
+    entrega = lambda n: dias_[n - 1] + timedelta(days=1)
+    return PlanEntrada(actividades=[act("Proyecto final", 0, horas + 1, "alta", "alta", inicio=entrega(k)),
+                                    act("Taller Bases de Datos", 0, 3, inicio=entrega(k + 3)), act("Lectura inglés", 0, 2, "baja", "baja", inicio=entrega(k + 5))],
+                       disponibilidad=[{"dia": d, "franjas": [{"inicio": a, "fin": b} for a, b in fr]} for d, fr in disp.items()], duracion_sesion=90)
+
+
+@pytest.mark.parametrize("dia", range(7), ids=["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"])
+def test_ejemplo_del_front_cabe_en_el_margen(con, dia):
+    """Cualquier día de la semana y a cualquier hora, el ejemplo con margen se crea con 1 h del proyecto sin asignar y un aviso."""
+    hoy = HOY + timedelta(days=dia)
+    s, _ = servicio(con, ahora=datetime.combine(hoy, time(22)))
+    e = s.nuevo_estudiante()
+    r = s.crear_plan(e, ejemplo_margen(hoy), reemplazar=False)
+    assert r.tipo == "aplicada", r.mensaje
+    assert {x.nombre: x.horas_faltantes for x in r.estado.horario.actividades if x.horas_faltantes} == {"Proyecto final": 1}
+    assert len(r.avisos) == 1 and "dentro del margen de tolerancia" in r.avisos[0]

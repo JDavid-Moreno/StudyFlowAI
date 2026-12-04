@@ -11,12 +11,13 @@ interface Props {
   setForm: (f: (prev: Formulario) => Formulario) => void;
   hoy: string;
   onEjemplo: () => void;
+  onEjemploMargen: () => void;
   toast: (t: string, tipo?: 'ok' | 'warn') => void;
 }
 
 const copiar = (fr: FranjaForm[]) => fr.map((x) => [...x] as FranjaForm);
 
-export function PasoDisponibilidad({ form, setForm, hoy, onEjemplo, toast }: Props) {
+export function PasoDisponibilidad({ form, setForm, hoy, onEjemplo, onEjemploMargen, toast }: Props) {
   const [semana, setSemana] = useState(0);
   const [editando, setEditando] = useState<string | null>(null);
 
@@ -114,6 +115,13 @@ export function PasoDisponibilidad({ form, setForm, hoy, onEjemplo, toast }: Pro
         <div className="der">
           <button className="btn btn-suave btn-chico" onClick={() => { setSemana(0); setEditando(null); onEjemplo(); }}>
             Rellenar con un ejemplo
+          </button>
+          <button
+            className="btn btn-suave btn-chico"
+            title="Un plan al que le falta 1 h: cabe en el margen de tolerancia, así que se crea y avisa la hora sin asignar"
+            onClick={() => { setSemana(0); setEditando(null); onEjemploMargen(); }}
+          >
+            Ejemplo con margen
           </button>
         </div>
       </div>
