@@ -22,15 +22,6 @@ export const diasEntre = (a: string, b: string) => Math.round((fecha(b).getTime(
 /** Lunes de la semana de la fecha dada. */
 export const lunesDe = (s: string) => sumaDias(s, -((fecha(s).getDay() + 6) % 7));
 
-/** "16-20 nov" o, si cruza de mes, "30 nov-6 dic". */
-export const rotuloRango = (a: string, z: string) => {
-  const [da, dz] = [fecha(a), fecha(z)];
-  if (a === z) return `${da.getDate()} ${MESES[da.getMonth()]}`;
-  return da.getMonth() === dz.getMonth()
-    ? `${da.getDate()}-${dz.getDate()} ${MESES[dz.getMonth()]}`
-    : `${da.getDate()} ${MESES[da.getMonth()]}-${dz.getDate()} ${MESES[dz.getMonth()]}`;
-};
-
 export const diaCorto = (s: string) => DIAS[fecha(s).getDay()];
 export const etiqueta = (s: string) => {
   const d = fecha(s);

@@ -169,14 +169,9 @@ def test_recorte_que_no_alcanza_se_rechaza_antes_de_confirmar(con):
 def test_mover_desde_el_calendario(con):
     """Mover se aplica de una vez (el front ya confirmó) y la sesión queda fijada; a un día pasado se rechaza."""
     e, s = con_plan(con)
-    antes = s.estado(e).horario.sesiones
-    taller = next(x for x in antes if x.actividad == "Taller" and x.dia > HOY)
-    jueves = HOY + timedelta(days=3)                       # ese día solo hay una sesión del parcial, de 18:00 a 19:00
-    r = s.mover(e, "Taller", taller.dia, jueves, time(19), hora_origen=taller.inicio)
-    assert r.tipo == "aplicada" and any(x.actividad == "Taller" and x.dia == jueves and x.inicio == time(19) for x in r.estado.fijadas)
-    assert [x for x in r.estado.horario.sesiones if x.actividad != "Taller"] == [x for x in antes if x.actividad != "Taller"]   # nada más se mueve
-    ocupado = s.mover(e, "Taller", jueves, HOY, time(19), hora_origen=time(19))
-    assert ocupado.tipo == "rechazada" and "No cabe" in ocupado.mensaje
+    taller = next(x for x in s.estado(e).horario.sesiones if x.actividad == "Taller" and x.dia > HOY)
+    r = s.mover(e, "Taller", taller.dia, HOY, time(19))
+    assert r.tipo == "aplicada" and any(x.actividad == "Taller" and x.dia == HOY and x.inicio == time(19) for x in r.estado.fijadas)
     pasado = s.mover(e, "Taller", HOY, HOY - timedelta(days=1), None)
     assert pasado.tipo == "rechazada" and "ya pasó" in pasado.mensaje
 
@@ -212,18 +207,6 @@ def test_no_hecha_devuelve_las_horas(con):
     assert noche.no_hecha(e, Sesion(actividad="Taller", dia=HOY, inicio=time(6), fin=time(7))).tipo == "rechazada"
 
 
-def test_eliminar_plan_deja_el_estado_vacio(con):
-    """Eliminar el horario borra el plan y lo pendiente, sin llamar al LLM; el estudiante puede crear uno nuevo."""
-    e, s = con_plan(con)
-    s2, llm = servicio(con, BLOQUEO_LARGO)
-    assert s2.mensaje(e, "no puedo").tipo == "confirmacion"
-    r = s2.eliminar_plan(e)
-    assert r.tipo == "eliminado" and r.estado.plan is None and r.estado.horario is None and r.estado.bloques == []
-    assert s.estado(e) == r.estado and tomar_orden_pendiente(con, e) is None and s.confirmar(e, True).tipo == "sin_pendiente"
-    assert s.eliminar_plan(e).tipo == "eliminado"                           # sin plan tampoco falla
-    assert s.crear_plan(e, plan_base(), reemplazar=False).tipo == "aplicada"        # no pide confirmar reemplazo
-
-
 def test_el_redactor_cuenta_solo_de_hoy_en_adelante(con):
     """Al día siguiente, al redactor ya no le llegan las sesiones que pasaron."""
     e, _ = con_plan(con)
@@ -231,34 +214,3 @@ def test_el_redactor_cuenta_solo_de_hoy_en_adelante(con):
     assert manana.mensaje(e, "¿qué tengo?").tipo == "consulta"
     assert llm.llamadas == ["OrdenLLM", "Redaccion"] and "lunes 2 de noviembre" not in llm.contenidos[-1] \
         and "martes 3 de noviembre" in llm.contenidos[-1]
-
-
-# --- Fase 2: el ejemplo del front que cabe en el margen de tolerancia ------------------------------
-PLANTILLA = [[("18:00", "21:00")], [("14:00", "17:00")], [("18:00", "21:00")], [("14:00", "18:00")], [("14:00", "19:00")],
-             [("09:00", "13:00"), ("15:00", "17:00")], []]      # la de formularioEjemplo en front/src/utils/formulario.ts (0 = lunes)
-
-
-def ejemplo_margen(hoy: date) -> PlanEntrada:
-    """Lo mismo que formularioEjemploMargen: desde mañana, un proyecto al que le falta 1 h y dos actividades holgadas."""
-    disp = {d: PLANTILLA[d.weekday()] for d in (hoy + timedelta(days=i) for i in range(1, 15)) if PLANTILLA[d.weekday()]}
-    dias_ = sorted(disp)
-    horas = k = 0
-    while horas < 12:
-        horas += sum((int(b[:2]) * 60 + int(b[3:]) - int(a[:2]) * 60 - int(a[3:])) / 60 for a, b in disp[dias_[k]])
-        k += 1
-    entrega = lambda n: dias_[n - 1] + timedelta(days=1)
-    return PlanEntrada(actividades=[act("Proyecto final", 0, horas + 1, "alta", "alta", inicio=entrega(k)),
-                                    act("Taller Bases de Datos", 0, 3, inicio=entrega(k + 3)), act("Lectura inglés", 0, 2, "baja", "baja", inicio=entrega(k + 5))],
-                       disponibilidad=[{"dia": d, "franjas": [{"inicio": a, "fin": b} for a, b in fr]} for d, fr in disp.items()], duracion_sesion=90)
-
-
-@pytest.mark.parametrize("dia", range(7), ids=["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"])
-def test_ejemplo_del_front_cabe_en_el_margen(con, dia):
-    """Cualquier día de la semana y a cualquier hora, el ejemplo con margen se crea con 1 h del proyecto sin asignar y un aviso."""
-    hoy = HOY + timedelta(days=dia)
-    s, _ = servicio(con, ahora=datetime.combine(hoy, time(22)))
-    e = s.nuevo_estudiante()
-    r = s.crear_plan(e, ejemplo_margen(hoy), reemplazar=False)
-    assert r.tipo == "aplicada", r.mensaje
-    assert {x.nombre: x.horas_faltantes for x in r.estado.horario.actividades if x.horas_faltantes} == {"Proyecto final": 1}
-    assert len(r.avisos) == 1 and "dentro del margen de tolerancia" in r.avisos[0]

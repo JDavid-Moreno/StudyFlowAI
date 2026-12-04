@@ -6,16 +6,15 @@ from typing import Literal
 from pydantic import BaseModel
 
 from studyflow.asignacion import ResultadoAsignacion, Sesion
-from studyflow.interprete import Llamar, Opcion, Orden, OrdenValida, contexto_del_plan, interpretar
+from studyflow.interprete import Contexto, Llamar, Opcion, Orden, OrdenValida, interpretar
 from studyflow.models import PlanEntrada
 from studyflow.ordenes import Decision, PlanVigente, Predictor, ResultadoOrden, _bloques, aplicar, crear_plan, marcar_no_hecha, \
     proponer_recorte, texto_recorte
-from studyflow.persistencia import (cargar_plan, descartar_decision_pendiente, descartar_orden_pendiente, eliminar_plan, guardar_decision_pendiente,
+from studyflow.persistencia import (cargar_plan, descartar_decision_pendiente, descartar_orden_pendiente, guardar_decision_pendiente,
                                     guardar_orden_pendiente, guardar_plan, leer_decision_pendiente, nuevo_estudiante, tomar_orden_pendiente)
 from studyflow.redactor import redactar
 
 AVISO_REEMPLAZO = "Ya tienes un plan. Si creas uno nuevo, el anterior y sus cambios se eliminarán. ¿Quieres continuar?"
-ELIMINADO = "Listo, eliminé tu horario. Cuando quieras, crea uno nuevo con el formulario."
 SIN_PENDIENTE = "No tengo ningún cambio esperando tu confirmación (o pasaron más de 30 minutos). Pídemelo de nuevo."
 
 
@@ -51,7 +50,7 @@ class Respuesta(BaseModel):
     """Respuesta de toda petición que puede cambiar algo."""
 
     tipo: Literal["confirmacion", "confirmar_reemplazo", "aplicada", "decision", "pregunta", "consulta", "cancelada", "descartada",
-                  "rechazada", "aclaracion", "fuera_de_alcance", "sin_pendiente", "eliminado"]
+                  "rechazada", "aclaracion", "fuera_de_alcance", "sin_pendiente"]
     mensaje: str
     texto_horario: str | None = None    # el horario contado por el redactor (o su plantilla)
     avisos: list[str] = []
@@ -99,7 +98,8 @@ class Servicio:
         """Un mensaje del chat: se interpreta y, si cambia algo, queda esperando confirmación."""
         vigente, d = self._cargar(e)
         base = d.propuesto if d else vigente          # con una decisión abierta, las órdenes se aplican sobre el plan propuesto
-        r = interpretar(texto, contexto_del_plan(base.plan if base else None, self.ahora.date(), d.opciones if d else None), self.llamar)
+        nombres = [a.nombre for a in base.plan.actividades] if base else []
+        r = interpretar(texto, Contexto(hoy=self.ahora.date(), actividades=nombres, decision=d.opciones if d else None), self.llamar)
         if not isinstance(r, OrdenValida):
             return Respuesta(tipo=r.tipo, mensaje=r.mensaje, estado=self.estado(e))
         if not r.requiere_confirmacion or vigente is None or r.orden.accion == "crear_plan":
@@ -145,11 +145,6 @@ class Servicio:
         if vigente is None:
             return Respuesta(tipo="rechazada", mensaje="Todavía no tienes un plan.", estado=self.estado(e))
         return self._guardar(e, marcar_no_hecha(vigente, sesion, self.ahora, self.mlp, d))
-
-    def eliminar_plan(self, e: str) -> Respuesta:
-        """Botón eliminar horario: borra el plan y lo pendiente; si no había plan, no pasa nada."""
-        eliminar_plan(self.con, e)
-        return Respuesta(tipo="eliminado", mensaje=ELIMINADO, estado=self.estado(e))
 
     # --- Resultado de la capa de órdenes -----------------------------------------------------------
     def _guardar(self, e: str, r: ResultadoOrden) -> Respuesta:

@@ -175,14 +175,6 @@ VIGENCIA_ORDEN = timedelta(minutes=30)
 VIGENCIA_DECISION = timedelta(minutes=30)
 
 
-def eliminar_plan(con: sqlite3.Connection, estudiante_id: str) -> None:
-    """Borra el plan, el horario y todo lo pendiente del estudiante; el estudiante (su identificador) se conserva."""
-    with con:
-        con.execute("DELETE FROM planes WHERE estudiante_id = ?", (estudiante_id,))
-        con.execute("DELETE FROM decision_pendiente WHERE estudiante_id = ?", (estudiante_id,))
-        con.execute("DELETE FROM orden_pendiente WHERE estudiante_id = ?", (estudiante_id,))
-
-
 def guardar_orden_pendiente(con: sqlite3.Connection, estudiante_id: str, orden: Orden) -> None:
     """Guarda la orden que espera confirmación; si ya había otra, la reemplaza."""
     with con:

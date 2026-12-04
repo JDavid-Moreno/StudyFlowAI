@@ -60,7 +60,7 @@ function mensajeDeError(status: number, cuerpo: unknown): string {
   return `El servidor respondió con un error (${status}).`;
 }
 
-async function pedir<T>(metodo: 'GET' | 'POST' | 'DELETE', ruta: string, cuerpo?: unknown, id?: string | null): Promise<T> {
+async function pedir<T>(metodo: 'GET' | 'POST', ruta: string, cuerpo?: unknown, id?: string | null): Promise<T> {
   const cabeceras: Record<string, string> = {};
   if (cuerpo !== undefined) cabeceras['Content-Type'] = 'application/json';
   if (id) cabeceras['X-Estudiante-Id'] = id;
@@ -92,9 +92,9 @@ async function crearEstudiante(): Promise<string> {
 /** El identificador guardado o, si todavía no hay, uno nuevo. */
 const asegurarId = async () => idActual() ?? crearEstudiante();
 
-async function accion(ruta: string, cuerpo: unknown, metodo: 'POST' | 'DELETE' = 'POST'): Promise<Respuesta> {
+async function accion(ruta: string, cuerpo: unknown): Promise<Respuesta> {
   const id = await asegurarId();
-  return normRespuesta(await pedir<Respuesta>(metodo, ruta, cuerpo, id));
+  return normRespuesta(await pedir<Respuesta>('POST', ruta, cuerpo, id));
 }
 
 const VACIO: Estado = { plan: null, horario: null, bloques: [], fijadas: [], decision: null };
@@ -110,6 +110,5 @@ export const apiReal: ClienteApi = {
   confirmar: (aceptar: boolean) => accion('/confirmacion', { aceptar }),
   mover: (c: MoverCuerpo) => accion('/sesiones/mover', c),
   intercambiar: (a: Lugar, b: Lugar) => accion('/sesiones/intercambiar', { a, b }),
-  eliminarPlan: () => accion('/plan', undefined, 'DELETE'),
   noHecha: (s: Sesion) => accion('/sesiones/no-hecha', { actividad: s.actividad, dia: s.dia, inicio: s.inicio, fin: s.fin }),
 };
