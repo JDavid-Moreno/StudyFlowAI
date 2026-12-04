@@ -1,4 +1,4 @@
-"""Capa de órdenes: aplica cada orden confirmada al plan vigente. Ver StudyFlow_CapaOrdenes.ipynb, pasos 2 a 5, 9 y 10."""
+"""Capa de órdenes: aplica cada orden confirmada al plan vigente. Ver StudyFlow_CapaOrdenes.ipynb, pasos 2 a 5, 9, 10 y 11."""
 from datetime import date, datetime, time, timedelta
 from math import ceil
 from typing import Literal, Protocol
@@ -6,10 +6,10 @@ from typing import Literal, Protocol
 from pydantic import BaseModel, ValidationError
 
 from studyflow.asignacion import EstadoAsignacion, Prediccion, ResultadoAsignacion, ResumenActividad, Sesion, asignar
-from studyflow.disponibilidad import BLOQUE_MIN, minutos
+from studyflow.disponibilidad import BLOQUE_MIN, capacidad_entre, minutos
 from studyflow.interprete import Opcion, Orden
 from studyflow.llm import duracion_texto, fecha_texto
-from studyflow.models import Actividad, DisponibilidadDia, Franja, PlanEntrada
+from studyflow.models import Actividad, DisponibilidadDia, Franja, Nivel, PlanEntrada
 from studyflow.redactor import filtrar
 from studyflow.validador import tolerancia, validar
 
@@ -328,10 +328,74 @@ def _asignar(p: Preparado, predicciones: list[Prediccion], hoy: date) -> Resulta
     return r.model_copy(update={"actividades": [x.model_copy(update={"prioridad": mlp[x.nombre]}) for x in r.actividades]})
 
 
+BLOQUE_H = BLOQUE_MIN / 60      # lo que no cabe se reparte en bloques de 30 min
+POCAS_HORAS = 3                 # a las actividades de menos de 3 h no se les quita, salvo que no quede otra
+MUCHAS_HORAS = 10               # a una de prioridad o dificultad alta se le quitan 30 min, o 1 h si tiene más de 10 h
+
+
+def _tope(a: Actividad) -> float:
+    """Lo más que se le puede quitar a una actividad: si es de prioridad o dificultad alta, 30 min (1 h con más de 10 h); si no, todo menos 30 min."""
+    resto = a.horas_estimadas - BLOQUE_H
+    if Nivel.ALTA in (a.prioridad, a.dificultad):
+        return min(1.0 if a.horas_estimadas > MUCHAS_HORAS else 0.5, resto)
+    return resto
+
+
+def _a_quien(vencen: list[Actividad], corte: dict[str, float], en_margen) -> Actividad | None:
+    """A cuál actividad se le quita el siguiente bloque: primero a las de 3 h o más (respetando su tope), después a las más pequeñas y,
+    si ya no queda otra, a cualquiera sin tope. Dentro de cada grupo, a la que menos se le ha quitado en proporción a sus horas
+    (a igualdad, a la que tiene más horas): así se reparte entre todas y las más grandes ceden más. Nunca a una cuyo corte se pasaría
+    de la tolerancia de su fecha límite o de una posterior (`en_margen`)."""
+    cabe = lambda a, tope: corte[a.nombre] + BLOQUE_H <= tope + 1e-9 and en_margen(a)
+    grupos = ([a for a in vencen if a.horas_estimadas >= POCAS_HORAS and cabe(a, _tope(a))],
+              [a for a in vencen if a.horas_estimadas < POCAS_HORAS and cabe(a, _tope(a))],
+              [a for a in vencen if cabe(a, a.horas_estimadas - BLOQUE_H)])
+    for grupo in grupos:
+        if grupo:
+            return min(grupo, key=lambda a: (corte[a.nombre] / a.horas_estimadas, -a.horas_estimadas))
+    return None
+
+
+def _repartir(capacidad: PlanEntrada, hoy: date) -> dict[str, float]:
+    """Cuántas horas quedan sin asignar de cada actividad cuando no cabe todo: por fecha límite (de la más cercana a la más lejana), lo que
+    falta se quita en bloques de 30 min a las actividades que vencen hasta esa fecha, sin pasar la tolerancia de ninguna fecha. Vacío si
+    todo cabe."""
+    actividades = capacidad.actividades
+    corte = {a.nombre: 0.0 for a in actividades}
+    fechas = sorted({a.fecha_limite for a in actividades})
+    margen = {f: tolerancia(sum(a.horas_estimadas for a in actividades if a.fecha_limite <= f)) for f in fechas}
+
+    def en_margen(a: Actividad) -> bool:
+        """Si quitarle un bloque más deja lo cortado hasta cada fecha (desde su entrega) dentro de la tolerancia de esa fecha."""
+        return all(sum(corte[x.nombre] for x in actividades if x.fecha_limite <= f) + BLOQUE_H <= margen[f] + 1e-9
+                   for f in fechas if f >= a.fecha_limite)
+
+    for limite in fechas:
+        vencen = [a for a in actividades if a.fecha_limite <= limite]
+        falta = sum(a.horas_estimadas - corte[a.nombre] for a in vencen) - \
+            capacidad_entre(capacidad.disponibilidad, capacidad.max_horas_dia, hoy, limite)
+        for _ in range(max(0, ceil(falta / BLOQUE_H - 1e-9))):
+            a = _a_quien(vencen, corte, en_margen)
+            if a is None:
+                break
+            corte[a.nombre] += BLOQUE_H
+    return {n: c for n, c in corte.items() if c > 0}
+
+
+def _recortado(p: Preparado, cortes: dict[str, float]) -> Preparado:
+    """El mismo trabajo pendiente sin las horas que se dejan sin asignar: la asignación y el MLP solo ven lo que sí cabe."""
+    if not cortes:
+        return p
+    menos = lambda acts: [a.model_copy(update={"horas_estimadas": round(a.horas_estimadas - cortes.get(a.nombre, 0.0), 6)}) for a in acts]
+    return p.model_copy(update={"pendientes": menos(p.pendientes),
+                                "asignable": p.asignable.model_copy(update={"actividades": menos(p.asignable.actividades)}),
+                                "capacidad": p.capacidad.model_copy(update={"actividades": menos(p.capacidad.actividades)})})
+
+
 def _replanificar(base: PlanVigente, plan: PlanEntrada, fijadas: list[Sesion], ahora: datetime, mlp: Predictor,
                   opciones: list[Opcion], nuevas: frozenset[str] = frozenset(), avisos: list[str] | None = None) -> ResultadoOrden:
     """Vuelve a calcular lo pendiente con validador -> MLP -> asignación; si lo que no cabe supera la tolerancia, abre una decisión (R1).
-    Lo que no cabe dentro de la tolerancia queda sin asignar y se avisa."""
+    Lo que no cabe dentro de la tolerancia se reparte entre las actividades (`_repartir`), queda sin asignar y se avisa."""
     try:
         plan = PlanEntrada.model_validate(plan.model_dump())
     except ValidationError:
@@ -356,8 +420,11 @@ def _replanificar(base: PlanVigente, plan: PlanEntrada, fijadas: list[Sesion], a
         if errores:
             faltan, fecha = errores[0].datos["exceso_horas"], date.fromisoformat(errores[0].datos["fecha_critica"])
         else:
-            r = _asignar(p, mlp.predecir(p.capacidad, hoy), hoy)
-            incompletas = {x.nombre: x.horas_faltantes for x in r.actividades if x.estado != EstadoAsignacion.ASIGNADA}
+            cortes = _repartir(p.capacidad, hoy)            # lo que no cabe, repartido antes de asignar
+            q = _recortado(p, cortes)
+            r = _asignar(q, mlp.predecir(q.capacidad, hoy), hoy)
+            incompletas = {x.nombre: round(x.horas_faltantes + cortes.get(x.nombre, 0.0), 6) for x in r.actividades
+                           if x.horas_faltantes > 0 or x.nombre in cortes}
             exceso, limite = _exceso(p.pendientes, incompletas)
             if exceso > 0:
                 faltan, fecha = exceso, limite
