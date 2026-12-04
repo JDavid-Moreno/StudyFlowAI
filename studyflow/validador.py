@@ -1,4 +1,4 @@
-"""Validación de coherencia del plan (R1-R7). Ver StudyFlow_CapaValidacion.ipynb, paso 4."""
+"""Validación de coherencia del plan (R1-R7). Ver StudyFlow_CapaValidacion.ipynb, pasos 4 y 7."""
 from collections import Counter
 from datetime import date
 from enum import Enum
@@ -9,7 +9,6 @@ from pydantic import BaseModel, Field
 from studyflow.disponibilidad import capacidad_dia, capacidad_entre, dias_con_capacidad
 from studyflow.models import Nivel, PlanEntrada
 
-MARGEN_HORAS = 0.0
 VENTANA_MINIMA_DIAS = 3
 _ORDEN_PRIORIDAD = {Nivel.BAJA: 0, Nivel.MEDIA: 1, Nivel.ALTA: 2}
 
@@ -30,6 +29,15 @@ class Resultado(BaseModel):
     estado: Estado
     errores: list[Hallazgo]
     advertencias: list[Hallazgo]
+
+
+TOLERANCIA = ((12, 0.0), (18, 1.0), (25, 1.5), (30, 2.0))     # (carga acumulada hasta, horas que se aceptan sin asignar)
+TOLERANCIA_MAXIMA = 2.5                                         # por encima de 30 h de carga acumulada
+
+
+def tolerancia(carga: float) -> float:
+    """Horas que pueden quedar sin asignar hasta una fecha límite, según la carga acumulada hasta ella."""
+    return next((t for tope, t in TOLERANCIA if carga <= tope + 1e-9), TOLERANCIA_MAXIMA)
 
 
 def _sugerir_recorte(vencen, deficit):
@@ -92,17 +100,25 @@ def validar(plan: PlanEntrada, fecha_inicio: date, modo: Literal["nuevo", "repla
                 datos={"actividad": a.nombre, "dias_con_disponibilidad": n, "minimo": VENTANA_MINIMA_DIAS})
             (errores if modo == "nuevo" else advertencias).append(hallazgo)
 
-    for limite in sorted({a.fecha_limite for a in vigentes}):  # R1 (cubre R7)
+    for limite in sorted({a.fecha_limite for a in vigentes}):  # R1 (cubre R7), con la tolerancia de la carga acumulada
         vencen = [a for a in vigentes if a.fecha_limite <= limite]
         carga = sum(a.horas_estimadas for a in vencen)
         capacidad = capacidad_entre(disp, tope, fecha_inicio, limite)
-        deficit = carga - (capacidad + MARGEN_HORAS)
-        if deficit > 1e-9:
+        deficit, margen = carga - capacidad, tolerancia(carga)
+        datos = {"fecha_critica": limite.isoformat(), "horas_requeridas": carga, "horas_disponibles": capacidad,
+                 "deficit_horas": round(deficit, 4), "tolerancia_horas": margen}
+        if deficit > margen + 1e-9:
+            exceso = deficit - margen
+            con_margen = f"; el margen de tolerancia es de {margen:g} h" if margen else ""
             errores.append(Hallazgo(
                 codigo="R1_CAPACIDAD_INSUFICIENTE",
-                mensaje=f"Hasta el {limite} hay {carga:g} h de trabajo y solo {capacidad:g} h disponibles (faltan {deficit:g} h)",
-                datos={"fecha_critica": limite.isoformat(), "horas_requeridas": carga, "horas_disponibles": capacidad,
-                       "deficit_horas": round(deficit, 4), "sugerencia_recorte": _sugerir_recorte(vencen, deficit)}))
+                mensaje=f"Hasta el {limite} hay {carga:g} h de trabajo y solo {capacidad:g} h disponibles (faltan {deficit:g} h{con_margen})",
+                datos=datos | {"exceso_horas": round(exceso, 4), "sugerencia_recorte": _sugerir_recorte(vencen, exceso)}))
+        elif deficit > 1e-9:
+            advertencias.append(Hallazgo(
+                codigo="R1B_DENTRO_DE_TOLERANCIA",
+                mensaje=f"Hasta el {limite} faltan {deficit:g} h, dentro del margen de tolerancia de {margen:g} h: esas horas quedarán sin asignar",
+                datos=datos))
 
     estado = Estado.INVIABLE if errores else Estado.CON_ADVERTENCIAS if advertencias else Estado.FACTIBLE
     return Resultado(estado=estado, errores=errores, advertencias=advertencias)

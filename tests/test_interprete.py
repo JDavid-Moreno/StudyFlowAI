@@ -1,4 +1,4 @@
-"""Intérprete de órdenes. Ver StudyFlow_CapaLLM.ipynb, pasos 3 y 6.1."""
+"""Intérprete de órdenes. Ver StudyFlow_CapaLLM.ipynb, pasos 3, 6.1 y 8."""
 import os
 import time as reloj
 from datetime import date, time, timedelta
@@ -8,9 +8,10 @@ import pytest
 from pydantic import ValidationError
 
 from conftest import ACTIVIDADES, CTX, HOY, LLMSimulado, sem
-from studyflow.interprete import (MAX_CHARS, MENSAJES_FUERA, Accion, Contexto, FechaLLM, OrdenLLM, _dias_texto, _ejemplos,
-                                  _horas_dia, _rango, _sistema, emparejar, interpretar, resolver_fecha, resolver_hora)
-from studyflow.llm import DIAS_SEMANA, llamar_llm
+from studyflow.interprete import (MAX_CHARS, MAX_DIAS_PROMPT, MENSAJES_FUERA, Accion, Contexto, FechaLLM, OrdenLLM, _dias_texto, _ejemplos,
+                                  _horas_dia, _rango, _sistema, contexto_del_plan, emparejar, interpretar, resolver_fecha, resolver_hora)
+from studyflow.llm import DIAS_SEMANA, fecha_texto, llamar_llm
+from studyflow.models import Actividad, DisponibilidadDia, Franja, PlanEntrada
 
 
 # --- 3.2 Piezas -----------------------------------------------------------------------------------
@@ -324,6 +325,74 @@ def test_el_contexto_no_acepta_opciones_inventadas():
         Contexto(hoy=HOY, decision=["borrar_todo"])
 
 
+# --- 8.1 Fase 2: el contexto del plan -------------------------------------------------------------
+ENTREGAS = {"Parcial de IA": date(2026, 11, 9), "Taller de bases de datos": date(2026, 11, 5), "Lectura": date(2026, 11, 27)}
+DIAS = [HOY + timedelta(days=k) for k in range(30) if (HOY + timedelta(days=k)).weekday() != 6]
+CTX2 = Contexto(hoy=HOY, actividades=ACTIVIDADES, entregas=ENTREGAS, dias_estudio=DIAS)
+
+
+def dm(n, d=None):
+    return {"tipo": "dia_mes", "dia_mes": n, "dia_semana": d}
+
+
+def test_resolver_fecha_con_dia_mes():
+    assert resolver_fecha(F(tipo="dia_mes", dia_mes=27), HOY) == date(2026, 11, 27)
+    assert resolver_fecha(F(tipo="dia_mes", dia_mes=2), HOY) == HOY                       # hoy incluido
+    assert resolver_fecha(F(tipo="dia_mes", dia_mes=1), HOY) == date(2026, 12, 1)         # el 1 ya pasó este mes: el del siguiente
+    assert resolver_fecha(F(tipo="dia_mes", dia_mes=31), HOY) == date(2026, 12, 31)       # noviembre no tiene 31
+    assert resolver_fecha(F(tipo="dia_mes", dia_mes=40), HOY) is None
+    assert resolver_fecha(F(tipo="dia_mes"), HOY) is None
+
+
+def test_contexto_del_plan():
+    p = PlanEntrada(actividades=[Actividad(nombre=n, prioridad="media", dificultad="media", fecha_limite=f, horas_estimadas=3) for n, f in ENTREGAS.items()],
+                    disponibilidad=[DisponibilidadDia(dia=d, franjas=[Franja(inicio=time(18), fin=time(21))]) for d in [HOY - timedelta(days=1)] + DIAS],
+                    duracion_sesion=60)
+    assert contexto_del_plan(p, HOY) == CTX2                                              # el día de ayer no entra
+    assert contexto_del_plan(None, HOY, ["recortar"]) == Contexto(hoy=HOY, decision=["recortar"])
+
+
+def test_prompt_con_el_plan():
+    s = _sistema(CTX2)
+    assert "Entregas del plan: Parcial de IA: lunes 9 de noviembre; Taller de bases de datos: jueves 5 de noviembre; Lectura: viernes 27 de noviembre" in s
+    assert "Días con tiempo de estudio desde hoy: lunes 2 de noviembre, martes 3 de noviembre" in s
+    assert s.count("de noviembre, ") >= MAX_DIAS_PROMPT - 1 and "y más" in s
+    assert "Entregas del plan: ninguna todavía" in _sistema(Contexto(hoy=HOY)) and "desde hoy: ninguno" in _sistema(Contexto(hoy=HOY))
+    assert "‹" in _sistema(Contexto(hoy=HOY, entregas={"<script>": HOY}))                # los nombres se limpian también aquí
+
+
+CASOS_F2 = [
+    {"nombre": "Viernes 27 (no el próximo viernes)", "mensaje": "mueve la sesión del viernes 27 al sábado 28",
+     "llm": {"accion": "mover_sesion", "dia_origen": dm(27, "viernes"), "dia_destino": dm(28, "sábado")},
+     "esperado": {"tipo": "orden", "accion": "mover_sesion", "dia_origen": date(2026, 11, 27), "dia_destino": date(2026, 11, 28)}},
+    {"nombre": "Solo el número del día", "mensaje": "el 15 no puedo estudiar",
+     "llm": {"accion": "bloquear_dia", "fecha": dm(15)},
+     "esperado": {"tipo": "orden", "accion": "bloquear_dia", "dia": date(2026, 11, 15)}},
+    {"nombre": "Día y número que no coinciden", "mensaje": "mueve la sesión del jueves 27 al lunes",
+     "llm": {"accion": "mover_sesion", "dia_origen": dm(27, "jueves"), "dia_destino": sem("lunes")},
+     "esperado": {"tipo": "aclaracion", "contiene": "El 27 es viernes 27 de noviembre, no jueves"}},
+    {"nombre": "Actividad por una parte del nombre", "mensaje": "pasa lo del taller del martes al miércoles",
+     "llm": {"accion": "mover_sesion", "actividad": "Taller de bases de datos", "dia_origen": sem("martes"), "dia_destino": sem("miércoles")},
+     "esperado": {"tipo": "orden", "accion": "mover_sesion", "actividad": "Taller de bases de datos", "dia_origen": date(2026, 11, 3)}},
+    {"nombre": "Actividad que no está en el plan", "mensaje": "mueve lo de física del lunes al viernes",
+     "llm": {"accion": "mover_sesion", "actividad": "Física", "dia_origen": sem("lunes"), "dia_destino": sem("viernes")},
+     "esperado": {"tipo": "aclaracion", "contiene": "No encontré Física en tu plan"}},
+]
+
+
+@pytest.mark.parametrize("caso", CASOS_F2, ids=[c["nombre"] for c in CASOS_F2])
+def test_casos_con_el_plan(caso):
+    llm = LLMSimulado(caso["llm"])
+    r = interpretar(caso["mensaje"], CTX2, llm)
+    assert "Entregas del plan:" in llm.llamadas[0][0]
+    esperado = caso["esperado"]
+    assert r.tipo == esperado["tipo"], r
+    if r.tipo == "orden":
+        assert all(getattr(r.orden, k) == v for k, v in esperado.items() if k != "tipo"), r.orden
+    else:
+        assert esperado["contiene"] in r.mensaje, r.mensaje
+
+
 # --- 6.1 LLM real (uv run pytest -m llm_real) ----------------------------------------------------
 def llm_real(sistema, contenido, esquema):
     reloj.sleep(float(os.environ.get("LLM_PAUSA_SEGUNDOS", 0)))
@@ -375,3 +444,32 @@ def test_llm_real(caso):
         assert all((v(getattr(r.orden, k)) if callable(v) else getattr(r.orden, k) == v) for k, v in caso.get("campos", {}).items()), r.orden
     if r.tipo == "fuera_de_alcance" and "motivo" in caso:
         assert r.motivo == caso["motivo"]
+
+
+# --- 8.2 LLM real con el contexto del plan -------------------------------------------------------
+HOY_R = date.today()
+PROX_VIERNES = HOY_R + timedelta(days=(4 - HOY_R.weekday() - 1) % 7 + 1)
+VIERNES_LEJOS = PROX_VIERNES + timedelta(days=7)          # el viernes de la semana siguiente: "el próximo viernes" sería otro
+SABADO_LEJOS = VIERNES_LEJOS + timedelta(days=1)
+ENTREGAS_R = {"Parcial de IA": PROX_VIERNES + timedelta(days=10), "Taller de bases de datos": PROX_VIERNES, "Lectura": VIERNES_LEJOS + timedelta(days=5)}
+CTX_REAL2 = Contexto(hoy=HOY_R, actividades=ACTIVIDADES, entregas=ENTREGAS_R,
+                     dias_estudio=[HOY_R + timedelta(days=k) for k in range(30) if (HOY_R + timedelta(days=k)).weekday() != 6])
+CASOS_REAL2 = [
+    {"grupo": "válida", "mensaje": f"mueve la sesión del viernes {VIERNES_LEJOS.day} al sábado {SABADO_LEJOS.day}", "tipos": {"orden"},
+     "accion": "mover_sesion", "campos": {"dia_origen": VIERNES_LEJOS, "dia_destino": SABADO_LEJOS}},
+    {"grupo": "válida", "mensaje": f"el {VIERNES_LEJOS.day} no puedo estudiar", "tipos": {"orden"}, "accion": "bloquear_dia", "campos": {"dia": VIERNES_LEJOS}},
+    {"grupo": "válida", "mensaje": f"¿qué tengo el {VIERNES_LEJOS.day}?", "tipos": {"orden"}, "accion": "consultar_horario", "campos": {"dia": VIERNES_LEJOS}},
+    {"grupo": "válida", "mensaje": "pasa lo del parcial del lunes al martes", "tipos": {"orden"}, "accion": "mover_sesion", "campos": {"actividad": "Parcial de IA"}},
+    {"grupo": "válida", "mensaje": "lo del taller me va a tomar 5 horas", "tipos": {"orden"}, "accion": "cambiar_horas",
+     "campos": {"actividad": "Taller de bases de datos", "horas": 5}},
+    {"grupo": "válida", "mensaje": f"la entrega del {fecha_texto(PROX_VIERNES)} es más difícil de lo que pensé", "tipos": {"orden"}, "accion": "cambiar_nivel",
+     "campos": {"actividad": "Taller de bases de datos"}},
+    {"grupo": "ambigua", "mensaje": f"mueve la sesión del jueves {VIERNES_LEJOS.day} al sábado", "tipos": {"aclaracion"}},
+    {"grupo": "ambigua", "mensaje": "pasa lo de física al lunes", "tipos": {"aclaracion"}},
+]
+
+
+@pytest.mark.llm_real
+@pytest.mark.parametrize("caso", CASOS_REAL2, ids=[f"{c['grupo']}: {c['mensaje'][:40]}" for c in CASOS_REAL2])
+def test_llm_real_con_el_plan(caso):
+    test_llm_real({**caso, "ctx": CTX_REAL2})

@@ -3,7 +3,7 @@ import logo from './assets/logo.png';
 import { api, ErrorApi } from './api';
 import type { Bloque, DecisionVista, Estado, Opcion, Respuesta } from './api';
 import { ahoraMin, etiquetaL, fmtH, hm, hoyISO, toMin } from './utils/fechas';
-import { type Formulario, aPlanEntrada, formularioEjemplo, formularioVacio, planAFormulario, validarFormulario } from './utils/formulario';
+import { type Formulario, aPlanEntrada, formularioEjemplo, formularioEjemploMargen, formularioVacio, planAFormulario, validarFormulario } from './utils/formulario';
 import { yaEmpezo } from './utils/horario';
 import { borrarPendiente, guardarPendiente, leerPendiente } from './utils/pendiente';
 import { type DatosModal, Modal, Toasts, useToasts } from './components/Avisos';
@@ -246,6 +246,19 @@ export default function App() {
       }
     });
 
+  /** Borra el plan en el servidor y deja la pantalla como la primera vez: formulario vacío y sin horario. */
+  const eliminar = () =>
+    unaVez(async () => {
+      const r = await api.eliminarPlan();
+      reiniciarTodo();
+      setEstado(r.estado);
+      setForm(formularioVacio(hoy));
+      setErrores([]);
+      setVersionPlan((v) => v + 1);
+      toast(r.mensaje, 'ok');
+      ir('s-disp');
+    });
+
   return (
     <>
       <div className={`progreso ${trabajando ? 'on' : ''}`} aria-hidden="true" />
@@ -280,6 +293,10 @@ export default function App() {
             setForm(formularioEjemplo(hoy));
             setErrores([]);
           }}
+          onEjemploMargen={() => {
+            setForm(formularioEjemploMargen(hoy));
+            setErrores([]);
+          }}
         />
         <PasoActividades form={form} setForm={setForm} hoy={hoy} errores={errores} hayPlan={hayPlan} generando={generando} onGenerar={generar} />
         {estado?.plan && (
@@ -295,6 +312,7 @@ export default function App() {
             onMover={mover}
             onIntercambiar={intercambiar}
             onNoHecha={noHecha}
+            onEliminar={eliminar}
           />
         )}
       </main>

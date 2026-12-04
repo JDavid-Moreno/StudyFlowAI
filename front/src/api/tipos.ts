@@ -85,7 +85,8 @@ export type TipoRespuesta =
   | 'rechazada'
   | 'aclaracion'
   | 'fuera_de_alcance'
-  | 'sin_pendiente';
+  | 'sin_pendiente'
+  | 'eliminado';
 
 export interface Respuesta {
   tipo: TipoRespuesta;
@@ -120,6 +121,8 @@ export interface ClienteApi {
   mover(cuerpo: MoverCuerpo): Promise<Respuesta>;
   intercambiar(a: Lugar, b: Lugar): Promise<Respuesta>;
   noHecha(sesion: Sesion): Promise<Respuesta>;
+  /** Borra el plan, el horario y lo pendiente; el identificador se conserva. */
+  eliminarPlan(): Promise<Respuesta>;
 }
 
 /** Error de protocolo de la API: 404 (identificador desconocido), 422 (cuerpo inválido) o 429 (límites). */

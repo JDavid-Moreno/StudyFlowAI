@@ -11,12 +11,13 @@ interface Props {
   setForm: (f: (prev: Formulario) => Formulario) => void;
   hoy: string;
   onEjemplo: () => void;
+  onEjemploMargen: () => void;
   toast: (t: string, tipo?: 'ok' | 'warn') => void;
 }
 
 const copiar = (fr: FranjaForm[]) => fr.map((x) => [...x] as FranjaForm);
 
-export function PasoDisponibilidad({ form, setForm, hoy, onEjemplo, toast }: Props) {
+export function PasoDisponibilidad({ form, setForm, hoy, onEjemplo, onEjemploMargen, toast }: Props) {
   const [semana, setSemana] = useState(0);
   const [editando, setEditando] = useState<string | null>(null);
 
@@ -115,6 +116,13 @@ export function PasoDisponibilidad({ form, setForm, hoy, onEjemplo, toast }: Pro
           <button className="btn btn-suave btn-chico" onClick={() => { setSemana(0); setEditando(null); onEjemplo(); }}>
             Rellenar con un ejemplo
           </button>
+          <button
+            className="btn btn-suave btn-chico"
+            title="Un plan al que le falta 1 h: cabe en el margen de tolerancia, así que se crea y avisa la hora sin asignar"
+            onClick={() => { setSemana(0); setEditando(null); onEjemploMargen(); }}
+          >
+            Ejemplo con margen
+          </button>
         </div>
       </div>
 
@@ -197,11 +205,6 @@ export function PasoDisponibilidad({ form, setForm, hoy, onEjemplo, toast }: Pro
 
         <div className="fila-extra">
           <div>
-            <label htmlFor="maxdia">Máximo de horas de estudio por día (opcional)</label>
-            <input type="number" id="maxdia" min={0.5} max={8} step={0.5} placeholder="Sin límite" value={form.maxDia} onChange={(e) => setForm((f) => ({ ...f, maxDia: e.target.value }))} />
-            <small>Entre 0,5 y 8 horas.</small>
-          </div>
-          <div>
             <label htmlFor="dursel">Duración máxima de cada sesión</label>
             <select id="dursel" value={form.duracion} onChange={(e) => setForm((f) => ({ ...f, duracion: +e.target.value as DuracionSesion }))}>
               {DURACIONES.map((m) => (
@@ -209,6 +212,11 @@ export function PasoDisponibilidad({ form, setForm, hoy, onEjemplo, toast }: Pro
               ))}
             </select>
             <small>Una sesión nunca pasa de esta duración. El mínimo es 30 min.</small>
+          </div>
+          <div>
+            <label htmlFor="maxdia">Máximo de horas de estudio por día (opcional)</label>
+            <input type="number" id="maxdia" min={0.5} max={8} step={0.5} placeholder="Sin límite" value={form.maxDia} onChange={(e) => setForm((f) => ({ ...f, maxDia: e.target.value }))} />
+            <small>Entre 0,5 y 8 horas.</small>
           </div>
         </div>
       </div>

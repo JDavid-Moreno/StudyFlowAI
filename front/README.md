@@ -76,7 +76,8 @@ No se usan carpetas llamadas `lib`, `build` ni `dist` dentro de `src`, porque el
 | Generar mi horario | `POST /estudiantes` (solo la primera vez) y `POST /plan`; si responde `confirmar_reemplazo` se pide confirmación y se reenvía con `reemplazar: true` |
 | Mensaje en el chat u opción de una decisión | `POST /mensaje` |
 | Aplicar cambios o Descartar | `POST /confirmacion` |
-| Arrastrar a otro día o mover desde el menú | `POST /sesiones/mover` (con `hora_origen`; sin `hora_inicio` al arrastrar) |
+| Arrastrar a un día y hora, o mover desde el menú | `POST /sesiones/mover` (con `hora_origen` y `hora_inicio`: solo se mueve ese bloque; al soltar sobre el encabezado del día se envía sin `hora_inicio` y va al inicio, a la mitad o al final del día según el tercio de la ventana de la actividad) |
+| Botón *Eliminar horario* (abajo a la derecha del calendario, con confirmación) | `DELETE /plan`; después el formulario queda vacío y sin horario, con el mismo identificador |
 | Soltar una sesión encima de otra | `POST /sesiones/intercambiar` |
 | Botón "✕ No" o "No la hice" | `POST /sesiones/no-hecha`, una llamada por cada sesión del bloque que ya empezó |
 
@@ -88,4 +89,5 @@ No se usan carpetas llamadas `lib`, `build` ni `dist` dentro de `src`, porque el
 - **Primer plan que no cabe:** `/estado` no trae plan, solo la decisión. El asistente se abre con las opciones y el horario aparece al resolverla.
 - **Confirmación pendiente:** `/estado` no la expone; el texto se guarda en el navegador por 30 minutos y se recupera al recargar.
 - **`texto_horario`:** el horario narrado por el redactor se muestra en el chat al consultar, crear el plan o aplicar un cambio del chat. Se apaga con `MOSTRAR_TEXTO_HORARIO` en `App.tsx`.
+- **Tolerancia:** si el plan no cabe por poco, la API lo crea igual y manda un aviso por cada actividad con horas sin asignar; el front no calcula nada, muestra el aviso y el recuadro *Sin asignar*. El botón *Ejemplo con margen* del paso 1 arma un caso así para probarlo.
 - **Límites:** 10 cambios por minuto y por estudiante (429) y 20 identificadores nuevos por IP y hora.
