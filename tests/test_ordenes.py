@@ -6,14 +6,14 @@ from datetime import date, datetime, time, timedelta
 import pytest
 
 from conftest import INICIO, plan_captura
-from studyflow.asignacion import EstadoAsignacion, Prediccion, ResultadoAsignacion, Sesion, asignar
+from studyflow.asignacion import EstadoAsignacion, Prediccion, ResultadoAsignacion, Sesion, asignar, desviar
 from studyflow.disponibilidad import BLOQUE_MIN, minutos
 from studyflow.interprete import Orden
 from studyflow.models import Actividad, DisponibilidadDia, Franja, PlanEntrada
 from studyflow.ordenes import (CambioHoras, DESEO, Decision, PlanVigente, REALIDAD, Recorte, ResultadoOrden, _actividad, _asignar, _candidatos, _corte, _cubre, _exceso, _repartir,
                                _dias, _dur, _hora, _horas, _libres, _pasada, _preparar, _rangos_texto, _restar, _resumen, _sumar, _tercio, _texto_decision,
                                _traslapan, aplicar, crear_plan, marcar_no_hecha, proponer_recorte, texto_recorte)
-from studyflow.validador import validar
+from studyflow.validador import urgentes, validar
 
 pytest.importorskip("keras")
 from studyflow.mlp import PredictorMLP  # noqa: E402
@@ -175,9 +175,9 @@ def test_crear_plan_que_no_cabe_abre_decision(mlp):
 
 
 def test_crear_plan_sin_ventana_minima(mlp):
-    """Una entrega con menos de 3 días con disponibilidad se rechaza: abrir tiempo o recortar no lo arreglan."""
-    r = crear_plan(plan_base(actividades=[act("Quiz", 2, 1)]), AHORA, mlp)
-    assert r.tipo == "rechazada" and "necesita al menos 3 días" in r.mensaje
+    """Una entrega sin ningún día con disponibilidad se rechaza: abrir tiempo o recortar no lo arreglan (a las 21:30 ya no queda tiempo hoy)."""
+    r = crear_plan(plan_base(actividades=[act("Quiz", 1, 1)]), AHORA.replace(hour=21, minute=30), mlp)
+    assert r.tipo == "rechazada" and "no tiene ningún día con tiempo de estudio" in r.mensaje
 
 
 def test_crear_plan_con_nombres_repetidos(mlp):
@@ -252,14 +252,14 @@ def test_cambiar_nivel(mlp):
 
 
 def test_agregar_actividad(mlp):
-    """Una actividad nueva queda asignada; un nombre repetido o una entrega sin ventana se rechazan."""
+    """Una actividad nueva queda asignada; un nombre repetido o una entrega sin ningún día se rechazan."""
     v = vigente_base(mlp)
     r = aplicar(v, Orden(accion="agregar_actividad", actividades=[act("Informe", 8, 3)]), AHORA, mlp)
     assert r.tipo == "aplicada" and _horas(de(r.vigente, "Informe")) == 3
     revisar(r.vigente, AHORA)
     assert aplicar(v, Orden(accion="agregar_actividad", actividades=[act("lectura", 8, 3)]), AHORA, mlp).tipo == "rechazada"
-    sin_ventana = aplicar(v, Orden(accion="agregar_actividad", actividades=[act("Quiz", 2, 1)]), AHORA, mlp)
-    assert sin_ventana.tipo == "rechazada" and "Quiz necesita" in sin_ventana.mensaje
+    sin_ventana = aplicar(v, Orden(accion="agregar_actividad", actividades=[act("Quiz", 1, 1)]), AHORA.replace(hour=21, minute=30), mlp)
+    assert sin_ventana.tipo == "rechazada" and sin_ventana.mensaje.startswith("Quiz no tiene ningún día")
 
 
 def test_quitar_actividad(mlp):
@@ -943,3 +943,69 @@ def test_el_respaldo_de_30_min_es_el_ultimo_recurso():
     assert all(x.estado == EstadoAsignacion.ASIGNADA for x in r.actividades)
     assert all(_dur(s) >= 60 for s in r.sesiones)
     assert [sum(s.actividad == n for s in r.sesiones) for n in ("lab FDSI", "Quiz ARSW")] == [1, 1]
+
+
+# --- Fase 2: entregas urgentes (StudyFlow_CapaOrdenes.ipynb, paso 12) ------------------------------
+class MLPEspia:
+    """El MLP real, guardando los nombres de las actividades que recibe."""
+
+    def __init__(self, mlp):
+        self.mlp, self.vistas = mlp, []
+
+    def predecir(self, plan, fecha_inicio):
+        self.vistas.append({a.nombre for a in plan.actividades})
+        return self.mlp.predecir(plan, fecha_inicio)
+
+
+def dias_de(v: PlanVigente, nombre: str) -> dict[date, float]:
+    out = {}
+    for s in de(v, nombre):
+        out[s.dia] = out.get(s.dia, 0) + _dur(s) / 60
+    return out
+
+
+def test_crear_plan_con_entrega_urgente(mlp):
+    """El quiz vence el miércoles 4 (lunes y martes con tiempo): el plan se crea, el MLP no lo ve y va todo el lunes."""
+    espia = MLPEspia(mlp)
+    r = crear_plan(plan_base(actividades=plan_base().actividades + [act("Quiz", 2, 2)]), AHORA, espia)
+    assert r.tipo == "aplicada", r.mensaje
+    assert espia.vistas and all("Quiz" not in v for v in espia.vistas)
+    assert dias_de(r.vigente, "Quiz") == {HOY: 2}
+    assert any(a.startswith("Quiz vence el miércoles 4 de noviembre y solo tiene 2 días") for a in r.avisos)
+    revisar(r.vigente, AHORA)
+
+
+def test_agregar_actividad_urgente(mlp):
+    r = aplicar(vigente_base(mlp), Orden(accion="agregar_actividad", actividades=[act("Quiz", 2, 1)]), AHORA, mlp)
+    assert r.tipo == "aplicada" and dias_de(r.vigente, "Quiz") == {HOY: 1}
+    assert len([a for a in r.avisos if "lo antes posible" in a]) == 1
+    revisar(r.vigente, AHORA)
+
+
+def test_se_vuelve_urgente_al_replanificar(mlp):
+    """El taller vence el jueves 5: el martes a las 8:00 le quedan martes y miércoles. Se ubica desde el martes y no se avisa (no es nueva)."""
+    v = vigente_base(mlp)
+    martes = AHORA + timedelta(days=1)
+    assert urgentes(_preparar(v, v.plan, v.fijadas, martes).capacidad, martes.date()) == {"Taller de redes"}
+    r = aplicar(v, Orden(accion="cambiar_horas", actividad="Lectura", horas=3), martes, mlp)
+    assert r.tipo == "aplicada" and not any("lo antes posible" in a for a in r.avisos)
+    assert min(d for d in dias_de(r.vigente, "Taller de redes") if d >= martes.date()) == martes.date()
+    revisar(r.vigente, martes)
+
+
+def test_urgente_adelantada_desde_el_inicio():
+    """Aunque el MLP le diga 0 a todo, la urgente va primero y todo el lunes."""
+    p = _preparar(PlanVigente(plan=plan_base(), horario=ResultadoAsignacion(sesiones=[], actividades=[])),
+                  plan_base(actividades=[act("Proyecto", 4, 9, "alta"), act("Quiz", 2, 3)]), [], AHORA)
+    cero = type("Cero", (), {"predecir": lambda s, pl, h: [Prediccion(prioridad=0.0, perfil=[1, 0, 0]) for _ in pl.actividades]})()
+    r = _asignar(p, desviar(p.capacidad, HOY, cero), HOY, frozenset({"Quiz"}))
+    assert r.sesiones[0].actividad == "Quiz" and {s.dia for s in r.sesiones if s.actividad == "Quiz"} == {HOY}
+
+
+def test_el_recorte_deja_la_urgente(mlp):
+    """Taller de 8 h hasta el jueves y quiz urgente de 3 h hasta el miércoles: 11 h en 9 h libres. El recorte quita al taller, no al quiz."""
+    v = crear_plan(plan_base(actividades=[act("Quiz", 2, 3, "baja", "baja"), act("Taller", 3, 5)]), AHORA, mlp).vigente
+    r = aplicar(v, Orden(accion="cambiar_horas", actividad="Taller", horas=8), AHORA, mlp)
+    assert r.tipo == "decision"
+    rec = proponer_recorte(r.decision, [], AHORA, mlp)
+    assert rec.alcanza and [c.actividad for c in rec.cambios] == ["Taller"]

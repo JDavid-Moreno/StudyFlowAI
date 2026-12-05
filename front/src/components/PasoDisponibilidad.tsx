@@ -12,12 +12,13 @@ interface Props {
   hoy: string;
   onEjemplo: () => void;
   onEjemploMargen: () => void;
+  onEjemploUrgente: () => void;
   toast: (t: string, tipo?: 'ok' | 'warn') => void;
 }
 
 const copiar = (fr: FranjaForm[]) => fr.map((x) => [...x] as FranjaForm);
 
-export function PasoDisponibilidad({ form, setForm, hoy, onEjemplo, onEjemploMargen, toast }: Props) {
+export function PasoDisponibilidad({ form, setForm, hoy, onEjemplo, onEjemploMargen, onEjemploUrgente, toast }: Props) {
   const [semana, setSemana] = useState(0);
   const [editando, setEditando] = useState<string | null>(null);
 
@@ -122,6 +123,13 @@ export function PasoDisponibilidad({ form, setForm, hoy, onEjemplo, onEjemploMar
             onClick={() => { setSemana(0); setEditando(null); onEjemploMargen(); }}
           >
             Ejemplo con margen
+          </button>
+          <button
+            className="btn btn-suave btn-chico"
+            title="Dos entregas para dentro de 1 y 2 días: no pasan por el MLP y quedan primero y lo antes posible"
+            onClick={() => { setSemana(0); setEditando(null); onEjemploUrgente(); }}
+          >
+            Ejemplo urgente
           </button>
         </div>
       </div>
