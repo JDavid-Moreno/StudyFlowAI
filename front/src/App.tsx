@@ -10,6 +10,7 @@ import { type DatosModal, Modal, Toasts, useToasts } from './components/Avisos';
 import { PasoDisponibilidad } from './components/PasoDisponibilidad';
 import { PasoActividades } from './components/PasoActividades';
 import { PasoHorario } from './components/PasoHorario';
+import { InterruptorTema } from './components/Tema';
 import { BotonAsistente, Chat, type MensajeChat } from './components/Asistente';
 
 /** Si es true, el horario contado por el redactor (texto_horario) se muestra en el chat al consultar, crear el plan o aplicar un cambio del chat. */
@@ -264,9 +265,12 @@ export default function App() {
       <div className={`progreso ${trabajando ? 'on' : ''}`} aria-hidden="true" />
       <header>
         <div className="contenedor nav">
-          <div className="logo">
-            <img src={logo} alt="Logo de StudyFlow AI" />
-            StudyFlow <span>AI</span>
+          <div className="nav-izq">
+            <InterruptorTema />
+            <div className="logo">
+              <img src={logo} alt="Logo de StudyFlow AI" />
+              StudyFlow <span>AI</span>
+            </div>
           </div>
           <div className="pasos">
             <div className="activo" onClick={() => ir('s-disp')}>1. Disponibilidad</div>

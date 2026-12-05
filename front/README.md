@@ -46,7 +46,7 @@ front/
 └── src/
     ├── main.tsx                  # punto de entrada
     ├── App.tsx                   # estado de la página y llamadas a la API
-    ├── styles.css                # estilos del prototipo
+    ├── styles.css                # estilos del prototipo; colores en variables, con su versión oscura
     ├── assets/logo.png           # logo del proyecto
     ├── api/
     │   ├── tipos.ts              # tipos que reflejan los modelos de la API y el contrato ClienteApi
@@ -58,6 +58,7 @@ front/
     │   ├── PasoActividades.tsx     # paso 2: actividades y botón de generar
     │   ├── PasoHorario.tsx         # paso 3: avisos, indicadores, calendario y menú de cada sesión
     │   ├── Asistente.tsx           # chat a la derecha y botón flotante
+    │   ├── Tema.tsx                # interruptor de modo claro y oscuro
     │   └── Avisos.tsx              # avisos flotantes y ventana de confirmación
     └── utils/
         ├── fechas.ts             # fechas y horas
@@ -65,6 +66,16 @@ front/
         ├── pendiente.ts          # confirmación pendiente guardada en el navegador
         └── horario.ts            # huecos libres y reglas del calendario (la API valida de nuevo)
 ```
+
+## Modo claro y oscuro
+
+La página arranca en modo claro. El interruptor de arriba a la izquierda, junto al logo, la pasa a oscuro y de vuelta.
+
+- **Cómo funciona:** todos los colores de `styles.css` son variables definidas en `:root`. El modo oscuro solo las redefine en `:root[data-tema="oscuro"]`; las reglas de cada componente no cambian. Para agregar un color nuevo, se declara en los dos bloques.
+- **Qué cambia:** fondos, superficies (tarjetas, campos, botones y ventanas), bordes, textos y los tonos suaves (celeste, crema y durazno), que pasan a una versión oscura del mismo color para que el texto claro se lea. El azul y el coral son iguales en los dos modos.
+- **Calendario:** el tiempo libre tiene su propia variable (`--disp`): blanco sobre gris en claro y gris claro sobre casi negro en oscuro, para que se vea dónde hay disponibilidad. No es azul, para no confundirlo con las sesiones celestes.
+- **Se recuerda:** la elección se guarda en el navegador (`localStorage`, clave `studyflow-tema`) y se aplica en `main.tsx` antes de pintar, así que al recargar no parpadea en claro. Si el navegador no deja guardar, el tema dura hasta recargar.
+- **Controles del navegador:** con `color-scheme`, los selectores de fecha y los desplegables también se ven oscuros.
 
 No se usan carpetas llamadas `lib`, `build` ni `dist` dentro de `src`, porque el `.gitignore` de la raíz las ignora.
 
