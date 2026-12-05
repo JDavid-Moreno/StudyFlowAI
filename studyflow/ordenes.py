@@ -1,17 +1,17 @@
-"""Capa de órdenes: aplica cada orden confirmada al plan vigente. Ver StudyFlow_CapaOrdenes.ipynb, pasos 2 a 5, 9, 10 y 11."""
+"""Capa de órdenes: aplica cada orden confirmada al plan vigente. Ver StudyFlow_CapaOrdenes.ipynb, pasos 2 a 5 y 9 a 12."""
 from datetime import date, datetime, time, timedelta
 from math import ceil
 from typing import Literal, Protocol
 
 from pydantic import BaseModel, ValidationError
 
-from studyflow.asignacion import EstadoAsignacion, Prediccion, ResultadoAsignacion, ResumenActividad, Sesion, asignar
+from studyflow.asignacion import EstadoAsignacion, Prediccion, ResultadoAsignacion, ResumenActividad, Sesion, asignar, desviar
 from studyflow.disponibilidad import BLOQUE_MIN, capacidad_entre, minutos
 from studyflow.interprete import Opcion, Orden
 from studyflow.llm import duracion_texto, fecha_texto
 from studyflow.models import Actividad, DisponibilidadDia, Franja, Nivel, PlanEntrada
 from studyflow.redactor import filtrar
-from studyflow.validador import tolerancia, validar
+from studyflow.validador import dias_antes, tolerancia, urgentes, validar
 
 MEDIO_BLOQUE = BLOQUE_MIN / 60 / 2      # menos de esto pendiente no alcanza para un bloque: se da por cumplido
 REALIDAD: list[Opcion] = ["abrir_tiempo", "recortar"]               # un bloqueo o una sesión no hecha ya ocurrieron: no se cancelan
@@ -257,8 +257,7 @@ def _texto_error(e) -> str:
     """Mensaje para el estudiante a partir de un error del validador que no se resuelve abriendo tiempo ni recortando."""
     d = e.datos
     if e.codigo == "R2_VENTANA_MINIMA":
-        return (f"{d['actividad']} necesita al menos {d['minimo']} días con tiempo de estudio antes de su entrega "
-                f"y tiene {d['dias_con_disponibilidad']}. Cambia su fecha límite o abre tiempo antes.")
+        return f"{d['actividad']} no tiene ningún día con tiempo de estudio antes de su entrega. Cambia su fecha límite o abre tiempo antes."
     if e.codigo == "R3A_SESION_MAYOR_MAXIMO":
         return f"Cada sesión puede durar hasta {d['duracion_sesion_min']} min, más que tu máximo diario ({_h(d['max_horas_dia'])}). Ajusta uno de los dos."
     return e.mensaje + "."
@@ -292,17 +291,24 @@ def _sin_asignar(pendientes: list[Actividad], faltan: dict[str, float]) -> list[
             f"Si abres más tiempo antes del {fecha_texto(limite[n])}, se completa." for n, h in faltan.items()]
 
 
-def _asignar(p: Preparado, predicciones: list[Prediccion], hoy: date) -> ResultadoAsignacion:
+def _avisos_urgentes(plan: PlanEntrada, nombres: set[str], hoy: date) -> list[str]:
+    """El aviso de cada actividad nueva que vence con 1 o 2 días con tiempo de estudio: se ubicó primero y lo antes posible."""
+    return [f"{a.nombre} vence el {fecha_texto(a.fecha_limite)} y solo tiene {k} día{'s' if k > 1 else ''} con tiempo de estudio antes: "
+            "la ubiqué primero y lo antes posible." for a in plan.actividades if a.nombre in nombres for k in [dias_antes(plan, a, hoy)]]
+
+
+def _asignar(p: Preparado, predicciones: list[Prediccion], hoy: date, primero: frozenset[str] = frozenset()) -> ResultadoAsignacion:
     """Asigna en el orden del MLP; si una actividad queda incompleta, la adelanta y reintenta; al final prueba por fecha límite.
     Solo si aun así falta algo se permite el respaldo de la asignación (sin las reglas de sesión única y de 1 h mínima).
-    Entre dos resultados gana el que deja menos horas por encima de la tolerancia; a igualdad, el que deja menos actividades y horas sin asignar."""
+    Entre dos resultados gana el que deja menos horas por encima de la tolerancia; a igualdad, el que deja menos actividades y horas sin asignar.
+    Las de `primero` (entregas urgentes, ver `desviar`) van adelantadas desde el primer intento."""
     nombres = [a.nombre for a in p.pendientes]
     incompletas = lambda r: [x.nombre for x in r.actividades if x.estado != EstadoAsignacion.ASIGNADA]
     faltan = lambda r: sum(x.horas_faltantes for x in r.actividades)
     clave = lambda r: (_exceso(p.pendientes, {x.nombre: x.horas_faltantes for x in r.actividades})[0], len(incompletas(r)), faltan(r))
 
     def intentar(respaldo: bool) -> ResultadoAsignacion:
-        adelantadas: list[str] = []
+        adelantadas: list[str] = [n for n in nombres if n in primero]
         for _ in range(len(nombres)):
             orden = [Prediccion(prioridad=(x.prioridad + 1) / 2 if n in adelantadas else x.prioridad / 2, perfil=x.perfil)
                      for n, x in zip(nombres, predicciones)]
@@ -395,7 +401,8 @@ def _recortado(p: Preparado, cortes: dict[str, float]) -> Preparado:
 def _replanificar(base: PlanVigente, plan: PlanEntrada, fijadas: list[Sesion], ahora: datetime, mlp: Predictor,
                   opciones: list[Opcion], nuevas: frozenset[str] = frozenset(), avisos: list[str] | None = None) -> ResultadoOrden:
     """Vuelve a calcular lo pendiente con validador -> MLP -> asignación; si lo que no cabe supera la tolerancia, abre una decisión (R1).
-    Lo que no cabe dentro de la tolerancia se reparte entre las actividades (`_repartir`), queda sin asignar y se avisa."""
+    Lo que no cabe dentro de la tolerancia se reparte entre las actividades (`_repartir`), queda sin asignar y se avisa.
+    Las entregas urgentes (1 o 2 días) no pasan por el MLP (`desviar`) y se ubican primero."""
     try:
         plan = PlanEntrada.model_validate(plan.model_dump())
     except ValidationError:
@@ -422,7 +429,9 @@ def _replanificar(base: PlanVigente, plan: PlanEntrada, fijadas: list[Sesion], a
         else:
             cortes = _repartir(p.capacidad, hoy)            # lo que no cabe, repartido antes de asignar
             q = _recortado(p, cortes)
-            r = _asignar(q, mlp.predecir(q.capacidad, hoy), hoy)
+            urg = urgentes(q.capacidad, hoy)
+            r = _asignar(q, desviar(q.capacidad, hoy, mlp), hoy, frozenset(urg))
+            avisos += _avisos_urgentes(q.capacidad, urg & nuevas, hoy)
             incompletas = {x.nombre: round(x.horas_faltantes + cortes.get(x.nombre, 0.0), 6) for x in r.actividades
                            if x.horas_faltantes > 0 or x.nombre in cortes}
             exceso, limite = _exceso(p.pendientes, incompletas)
@@ -492,7 +501,7 @@ def _cambiar_nivel(base: PlanVigente, o: Orden, ahora: datetime, mlp: Predictor,
 
 
 def _agregar(base: PlanVigente, o: Orden, ahora: datetime, mlp: Predictor, opciones) -> ResultadoOrden:
-    """Suma actividades y replanifica todo lo no fijado (3A); las nuevas deben tener su ventana mínima."""
+    """Suma actividades y replanifica todo lo no fijado (3A); las nuevas deben tener al menos un día con disponibilidad."""
     existentes = {a.nombre.casefold() for a in base.plan.actividades}
     repetidas = [a.nombre for a in o.actividades if a.nombre.casefold() in existentes]
     if repetidas:
@@ -755,7 +764,8 @@ def _con_recorte(plan: PlanEntrada, recorte: Recorte) -> PlanEntrada:
 
 
 def proponer_recorte(decision: Decision, protegidas: list[str], ahora: datetime, mlp: Predictor) -> Recorte:
-    """Cuántas horas quitar a cada actividad no protegida para que el plan quepa, empezando por la de menor prioridad del MLP."""
+    """Cuántas horas quitar a cada actividad no protegida para que el plan quepa, empezando por la de menor prioridad del MLP.
+    Las entregas urgentes tienen prioridad 1 (`desviar`): se recortan de últimas."""
     base = decision.propuesto
     originales = {a.nombre: a.horas_estimadas for a in base.plan.actividades}
     recorte = Recorte(cambios=[], alcanza=False)
@@ -768,7 +778,7 @@ def proponer_recorte(decision: Decision, protegidas: list[str], ahora: datetime,
         if r.tipo != "decision":
             return recorte
         p = _preparar(base, plan, base.fijadas, ahora)
-        prioridad = dict(zip([a.nombre for a in p.pendientes], [x.prioridad for x in mlp.predecir(p.capacidad, ahora.date())]))
+        prioridad = dict(zip([a.nombre for a in p.pendientes], [x.prioridad for x in desviar(p.capacidad, ahora.date(), mlp)]))
         candidatas = sorted([a for a in p.pendientes if a.nombre not in protegidas and a.fecha_limite <= r.decision.fecha_critica],
                             key=lambda a: (prioridad[a.nombre], -a.horas_estimadas))
         if not candidatas:

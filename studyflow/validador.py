@@ -1,4 +1,4 @@
-"""Validación de coherencia del plan (R1-R7). Ver StudyFlow_CapaValidacion.ipynb, pasos 4 y 7."""
+"""Validación de coherencia del plan (R1-R7). Ver StudyFlow_CapaValidacion.ipynb, pasos 4, 7 y 8."""
 from collections import Counter
 from datetime import date
 from enum import Enum
@@ -9,7 +9,8 @@ from pydantic import BaseModel, Field
 from studyflow.disponibilidad import capacidad_dia, capacidad_entre, dias_con_capacidad
 from studyflow.models import Nivel, PlanEntrada
 
-VENTANA_MINIMA_DIAS = 3
+VENTANA_MINIMA_DIAS = 1     # sin ningún día con disponibilidad antes de la entrega no hay dónde estudiar (R2)
+VENTANA_NORMAL_DIAS = 3     # con 1 o 2 días la entrega es urgente (R2B): se acepta, pero no pasa por el MLP
 _ORDEN_PRIORIDAD = {Nivel.BAJA: 0, Nivel.MEDIA: 1, Nivel.ALTA: 2}
 
 
@@ -49,6 +50,16 @@ def _sugerir_recorte(vencen, deficit):
         elegidas.append({"nombre": a.nombre, "horas": a.horas_estimadas})
         recortado += a.horas_estimadas
     return elegidas
+
+def dias_antes(plan: PlanEntrada, a, fecha_inicio: date) -> int:
+    """Días con disponibilidad desde `fecha_inicio` hasta la entrega (el día de entrega no cuenta)."""
+    return dias_con_capacidad(plan.disponibilidad, plan.max_horas_dia, fecha_inicio, a.fecha_limite)
+
+
+def urgentes(plan: PlanEntrada, fecha_inicio: date) -> set[str]:
+    """Nombres de las actividades vigentes con 1 o 2 días con disponibilidad antes de la entrega (R2B)."""
+    return {a.nombre for a in plan.actividades
+            if a.fecha_limite >= fecha_inicio and VENTANA_MINIMA_DIAS <= dias_antes(plan, a, fecha_inicio) < VENTANA_NORMAL_DIAS}
 
 
 def validar(plan: PlanEntrada, fecha_inicio: date, modo: Literal["nuevo", "replanificacion"] = "nuevo") -> Resultado:
@@ -91,14 +102,19 @@ def validar(plan: PlanEntrada, fecha_inicio: date, modo: Literal["nuevo", "repla
                 mensaje=f"El {d.dia} no aporta horas: todas sus franjas duran menos de 30 min",
                 datos={"dia": d.dia.isoformat()}))
 
-    for a in vigentes:  # R2
-        n = dias_con_capacidad(disp, tope, fecha_inicio, a.fecha_limite)
+    for a in vigentes:  # R2: sin ningún día no hay dónde estudiar; con 1 o 2 días la entrega es urgente (R2B)
+        n = dias_antes(plan, a, fecha_inicio)
         if n < VENTANA_MINIMA_DIAS:
             hallazgo = Hallazgo(
                 codigo="R2_VENTANA_MINIMA",
-                mensaje=f"'{a.nombre}' tiene {n} día(s) con disponibilidad antes de la entrega; el mínimo es {VENTANA_MINIMA_DIAS}",
+                mensaje=f"'{a.nombre}' no tiene ningún día con disponibilidad antes de la entrega",
                 datos={"actividad": a.nombre, "dias_con_disponibilidad": n, "minimo": VENTANA_MINIMA_DIAS})
             (errores if modo == "nuevo" else advertencias).append(hallazgo)
+        elif n < VENTANA_NORMAL_DIAS:
+            advertencias.append(Hallazgo(
+                codigo="R2B_ENTREGA_URGENTE",
+                mensaje=f"'{a.nombre}' vence pronto: tiene {n} día(s) con disponibilidad antes de la entrega; se ubicará lo antes posible, sin pasar por el MLP",
+                datos={"actividad": a.nombre, "dias_con_disponibilidad": n, "fecha_limite": a.fecha_limite.isoformat()}))
 
     for limite in sorted({a.fecha_limite for a in vigentes}):  # R1 (cubre R7), con la tolerancia de la carga acumulada
         vencen = [a for a in vigentes if a.fecha_limite <= limite]
