@@ -90,4 +90,5 @@ No se usan carpetas llamadas `lib`, `build` ni `dist` dentro de `src`, porque el
 - **Confirmación pendiente:** `/estado` no la expone; el texto se guarda en el navegador por 30 minutos y se recupera al recargar.
 - **`texto_horario`:** el horario narrado por el redactor se muestra en el chat al consultar, crear el plan o aplicar un cambio del chat. Se apaga con `MOSTRAR_TEXTO_HORARIO` en `App.tsx`.
 - **Tolerancia:** si el plan no cabe por poco, la API lo crea igual y manda un aviso por cada actividad con horas sin asignar; el front no calcula nada, muestra el aviso y el recuadro *Sin asignar*. El botón *Ejemplo con margen* del paso 1 arma un caso así para probarlo.
+- **Entregas urgentes:** una entrega con 1 o 2 días con tiempo de estudio se acepta con un aviso y queda en los primeros días. El front solo exige un día con disponibilidad antes de la entrega. El botón *Ejemplo urgente* del paso 1 arma un caso así.
 - **Límites:** 10 cambios por minuto y por estudiante (429) y 20 identificadores nuevos por IP y hora.

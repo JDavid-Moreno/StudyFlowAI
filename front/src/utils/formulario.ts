@@ -96,8 +96,8 @@ export function validarFormulario(f: Formulario, hoy: string): string[] {
     nombres.add(n);
     if (!a.fecha) e.push(`${p}: falta la fecha límite.`);
     else if (a.fecha <= hoy) e.push(`${p}: la fecha límite ya pasó.`);
-    else if (elegidos.filter(([d]) => d < a.fecha).length < 3)
-      e.push(`${p}: necesita al menos 3 días con disponibilidad antes de la entrega (el día de entrega no cuenta).`);
+    else if (!elegidos.some(([d]) => d < a.fecha))
+      e.push(`${p}: no tiene ningún día con disponibilidad antes de la entrega (el día de entrega no cuenta).`);
     if (!(+a.horas > 0 && +a.horas <= 100)) e.push(`${p}: las horas estimadas deben estar entre 0 y 100.`);
   });
   return e;
@@ -200,6 +200,25 @@ export function formularioEjemploMargen(hoy: string): Formulario {
       { nombre: 'Proyecto final', prioridad: 'alta', dificultad: 'alta', fecha: entrega(k), horas: String(horas + 1) },
       { nombre: 'Taller Bases de Datos', prioridad: 'media', dificultad: 'media', fecha: entrega(k + 3), horas: '3' },
       { nombre: 'Lectura inglés', prioridad: 'baja', dificultad: 'baja', fecha: entrega(k + 5), horas: '2' },
+    ],
+  };
+}
+
+/**
+ * Ejemplo con dos entregas urgentes (1 y 2 días con tiempo de estudio antes): no pasan por el MLP y se ubican primero y lo antes posible.
+ * Empieza mañana para que hoy no cuente, sea la hora que sea.
+ */
+export function formularioEjemploUrgente(hoy: string): Formulario {
+  const base = formularioEjemplo(sumaDias(hoy, 1));
+  const conTiempo = Object.keys(base.disp).sort();
+  const trasDia = (n: number) => sumaDias(conTiempo[n - 1], 1);
+  return {
+    ...base,
+    actividades: [
+      { nombre: 'Quiz de Cálculo', prioridad: 'media', dificultad: 'media', fecha: trasDia(1), horas: '1.5' },
+      { nombre: 'Exposición Redes', prioridad: 'alta', dificultad: 'alta', fecha: trasDia(2), horas: '3' },
+      { nombre: 'Parcial de IA', prioridad: 'alta', dificultad: 'alta', fecha: trasDia(5), horas: '6' },
+      { nombre: 'Lectura inglés', prioridad: 'media', dificultad: 'baja', fecha: trasDia(8), horas: '3' },
     ],
   };
 }

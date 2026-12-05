@@ -8,7 +8,7 @@ from datetime import date, datetime, time, timedelta
 import pytest
 
 from conftest import HOY, LLMSimulado, act, franjas, sem, verificar
-from studyflow.asignacion import EstadoAsignacion, ResultadoAsignacion, asignar
+from studyflow.asignacion import EstadoAsignacion, ResultadoAsignacion, asignar, desviar
 from studyflow.interprete import Contexto, interpretar
 from studyflow.models import PlanEntrada
 from studyflow.ordenes import PlanVigente, aplicar
@@ -41,11 +41,11 @@ def al_front(**partes) -> dict:
 
 
 def planificar(plan: PlanEntrada, fecha_inicio: date, mlp, llm_redactor, modo="nuevo", ocupadas=None) -> dict:
-    """Validador -> MLP -> asignación -> redactor. Se detiene en el validador si el plan es inviable."""
+    """Validador -> MLP (desviando las entregas urgentes) -> asignación -> redactor. Se detiene en el validador si el plan es inviable."""
     v = validar(plan, fecha_inicio, modo)
     if v.estado == Estado.INVIABLE:
         return al_front(estado="inviable", validacion=v)
-    predicciones = mlp.predecir(plan, fecha_inicio)
+    predicciones = desviar(plan, fecha_inicio, mlp)
     horario = asignar(plan, predicciones, fecha_inicio, ocupadas)
     texto = redactar(horario, llm_redactor)
     return al_front(estado=v.estado.value, validacion=v, horario=horario, mensaje=texto)
@@ -139,12 +139,26 @@ def test_plan_inviable_se_detiene_en_el_validador(mlp):
     assert error["codigo"] == "R1_CAPACIDAD_INSUFICIENTE" and error["datos"]["sugerencia_recorte"]
 
 
-def test_entrega_sin_ventana_minima_se_detiene(mlp):
+def test_entrega_sin_ningun_dia_se_detiene(mlp):
+    r = interpretar("quiz para hoy, 1 hora", Contexto(hoy=HOY),
+                    LLMSimulado({"accion": "crear_plan", "actividades": [{"nombre": "Quiz", "horas": 1, "fecha_limite": {"tipo": "hoy"}}]}))
+    plan = PlanEntrada(actividades=r.orden.actividades, disponibilidad=semana(), duracion_sesion=60)
+    salida = planificar(plan, HOY, mlp, LLMSimulado(AssertionError()))
+    assert salida["estado"] == "inviable" and "R2_VENTANA_MINIMA" in {e["codigo"] for e in salida["validacion"]["errores"]}
+
+
+def test_entrega_urgente_llega_sin_pasar_por_el_mlp(mlp):
+    """Un quiz para pasado mañana (lunes y martes con tiempo) se acepta con aviso, no consulta al MLP y va el lunes."""
     r = interpretar("quiz para pasado mañana, 1 hora", Contexto(hoy=HOY),
                     LLMSimulado({"accion": "crear_plan", "actividades": [{"nombre": "Quiz", "horas": 1, "fecha_limite": {"tipo": "pasado_manana"}}]}))
     plan = PlanEntrada(actividades=r.orden.actividades, disponibilidad=semana(), duracion_sesion=60)
-    salida = planificar(plan, HOY, mlp, LLMSimulado(AssertionError()))
-    assert salida["estado"] == "inviable" and salida["validacion"]["errores"][0]["codigo"] == "R2_VENTANA_MINIMA"
+    espia = MLPEspia(mlp)
+    salida = planificar(plan, HOY, espia, LLMSimulado(TimeoutError()))
+    assert salida["estado"] == "factible_con_advertencias" and espia.consultas == 0
+    assert [a["codigo"] for a in salida["validacion"]["advertencias"]] == ["R2B_ENTREGA_URGENTE"]
+    horario = ResultadoAsignacion.model_validate(salida["horario"])
+    verificar(plan.model_dump(), horario, HOY)
+    assert {s.dia for s in horario.sesiones} == {HOY}
 
 
 @pytest.mark.parametrize("mensaje, respuesta_llm, tipo", [
