@@ -97,7 +97,7 @@ async function accion(ruta: string, cuerpo: unknown, metodo: 'POST' | 'DELETE' =
   return normRespuesta(await pedir<Respuesta>(metodo, ruta, cuerpo, id));
 }
 
-const VACIO: Estado = { plan: null, horario: null, bloques: [], fijadas: [], decision: null };
+const VACIO: Estado = { plan: null, horario: null, bloques: [], fijadas: [], decision: null, calificacion: null };
 
 export const apiReal: ClienteApi = {
   async estado() {
@@ -111,5 +111,6 @@ export const apiReal: ClienteApi = {
   mover: (c: MoverCuerpo) => accion('/sesiones/mover', c),
   intercambiar: (a: Lugar, b: Lugar) => accion('/sesiones/intercambiar', { a, b }),
   eliminarPlan: () => accion('/plan', undefined, 'DELETE'),
+  calificar: (estrellas: number) => accion('/retroalimentacion', { estrellas }),
   noHecha: (s: Sesion) => accion('/sesiones/no-hecha', { actividad: s.actividad, dia: s.dia, inicio: s.inicio, fin: s.fin }),
 };

@@ -19,6 +19,7 @@
   --rojo-texto:#C2552F;
   --contorno-fijada:rgba(30,34,64,.5);
   --toast:#1E2240;
+  --estrella:#F5B400;
   color-scheme:light;
 }
 
@@ -41,6 +42,7 @@
   --rojo-texto:#FF9370;
   --contorno-fijada:rgba(231,233,245,.6);
   --toast:#2E3352;
+  --estrella:#FFC83D;
   color-scheme:dark;
 }
 body{transition:background-color .2s,color .2s}
@@ -330,3 +332,18 @@ footer{padding:40px 0 80px;text-align:center;font-size:13px;color:var(--texto-su
 .progreso.on{opacity:1;animation:corre 1s linear infinite}
 @keyframes corre{to{background-position:-200% 0}}
 body:has(.progreso.on) .sesion{cursor:progress}
+
+/* Calificación del horario (Ya quedó) */
+.calif{margin-top:18px;display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap}
+.calif-texto h3{font-size:17px;font-weight:700}
+.calif-texto p{font-size:14px;color:var(--texto-suave);margin-top:4px}
+.calif .botones{display:flex;gap:8px}
+.calif-dada{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.estrellas{display:inline-flex;gap:2px}
+.estrella{background:none;border:none;padding:3px;cursor:pointer;line-height:0;border-radius:8px}
+.estrella svg{width:34px;height:34px;fill:none;stroke:var(--estrella);stroke-width:1.6;transition:fill .12s,transform .12s}
+.estrella svg.llena{fill:var(--estrella)}
+button.estrella:hover svg{transform:scale(1.12)}
+button.estrella:focus-visible{outline:2px solid var(--azul)}
+.estrellas.chicas .estrella{padding:0;cursor:default}
+.estrellas.chicas svg{width:18px;height:18px}

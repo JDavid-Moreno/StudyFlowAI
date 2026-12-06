@@ -71,6 +71,8 @@ export interface Estado {
   bloques: Bloque[];
   fijadas: Sesion[];
   decision: DecisionVista | null;
+  /** Estrellas que el estudiante le dio a este plan; null si todavía no lo califica. */
+  calificacion: number | null;
 }
 
 export type TipoRespuesta =
@@ -86,7 +88,8 @@ export type TipoRespuesta =
   | 'aclaracion'
   | 'fuera_de_alcance'
   | 'sin_pendiente'
-  | 'eliminado';
+  | 'eliminado'
+  | 'calificada';
 
 export interface Respuesta {
   tipo: TipoRespuesta;
@@ -123,6 +126,8 @@ export interface ClienteApi {
   noHecha(sesion: Sesion): Promise<Respuesta>;
   /** Borra el plan, el horario y lo pendiente; el identificador se conserva. */
   eliminarPlan(): Promise<Respuesta>;
+  /** Califica el plan vigente con 1 a 5 estrellas; una por plan (si ya había una, se reemplaza). */
+  calificar(estrellas: number): Promise<Respuesta>;
 }
 
 /** Error de protocolo de la API: 404 (identificador desconocido), 422 (cuerpo inválido) o 429 (límites). */
