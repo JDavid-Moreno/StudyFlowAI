@@ -58,6 +58,7 @@ front/
     │   ├── PasoActividades.tsx     # paso 2: actividades y botón de generar
     │   ├── PasoHorario.tsx         # paso 3: avisos, indicadores, calendario y menú de cada sesión
     │   ├── Asistente.tsx           # chat a la derecha y botón flotante
+    │   ├── Calificacion.tsx        # Ya quedó, estrellas y la pregunta de modificar si la calificación es mala
     │   ├── Tema.tsx                # interruptor de modo claro y oscuro
     │   └── Avisos.tsx              # avisos flotantes y ventana de confirmación
     └── utils/
@@ -77,6 +78,20 @@ La página arranca en modo claro. El interruptor de arriba a la izquierda, junto
 - **Se recuerda:** la elección se guarda en el navegador (`localStorage`, clave `studyflow-tema`) y se aplica en `main.tsx` antes de pintar, así que al recargar no parpadea en claro. Si el navegador no deja guardar, el tema dura hasta recargar.
 - **Controles del navegador:** con `color-scheme`, los selectores de fecha y los desplegables también se ven oscuros.
 
+## Calificación del horario
+
+Debajo del calendario hay una tarjeta con cinco pasos (`Calificacion.tsx`), que se reinicia con cada plan nuevo:
+
+| Paso | Qué muestra |
+|---|---|
+| Inicio | *¿Terminaste de ajustar tu horario?* y el botón **Ya quedó** |
+| Estrellas | Cinco estrellas vacías: se rellenan hasta donde está el mouse (o el foco del teclado) y un clic guarda la calificación al instante. Solo enteros |
+| Modificar | Con 1 o 2 estrellas (`MALA = 2`): *¿Deseas modificar algo?* con *No* y *Sí, modificar* |
+| Ajustando | Con *Sí*, se abre el asistente y la tarjeta pide pulsar **Ya quedó** al terminar; entonces vuelven las estrellas |
+| Gracias | La calificación dada, en estrellas pequeñas, y *Cambiar calificación* |
+
+La calificación se guarda apenas se elige, así no se pierde si el estudiante se va sin responder. Como es una por plan, la que da después de modificar reemplaza a la anterior. Al recargar, `GET /estado` trae `calificacion` y la tarjeta empieza en *Gracias*. El color de las estrellas es la variable `--estrella`, con su versión oscura.
+
 No se usan carpetas llamadas `lib`, `build` ni `dist` dentro de `src`, porque el `.gitignore` de la raíz las ignora.
 
 ## Correspondencia con la API
@@ -91,6 +106,7 @@ No se usan carpetas llamadas `lib`, `build` ni `dist` dentro de `src`, porque el
 | Botón *Eliminar horario* (abajo a la derecha del calendario, con confirmación) | `DELETE /plan`; después el formulario queda vacío y sin horario, con el mismo identificador |
 | Soltar una sesión encima de otra | `POST /sesiones/intercambiar` |
 | Botón "✕ No" o "No la hice" | `POST /sesiones/no-hecha`, una llamada por cada sesión del bloque que ya empezó |
+| Elegir las estrellas después de *Ya quedó* | `POST /retroalimentacion` con `estrellas` de 1 a 5 |
 
 ## Cosas que la API define y la interfaz respeta
 
