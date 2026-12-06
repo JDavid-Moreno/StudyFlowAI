@@ -46,7 +46,7 @@ def test_identificador_desconocido_o_ausente(tmp_path):
         assert c.get("/estado", headers={"X-Estudiante-Id": "no-existe"}).status_code == 404
         assert c.get("/estado").status_code == 422
         h = nuevo(c)
-        assert c.get("/estado", headers=h).json() == {"plan": None, "horario": None, "bloques": [], "fijadas": [], "decision": None}
+        assert c.get("/estado", headers=h).json() == {"plan": None, "horario": None, "bloques": [], "fijadas": [], "decision": None, "calificacion": None}
 
 
 def test_flujo_completo_por_http(tmp_path):
@@ -64,6 +64,20 @@ def test_flujo_completo_por_http(tmp_path):
         estado = c.get("/estado", headers=h).json()
         assert estado == hecho["estado"] and not any(s["dia"] == f(1, HOY) for s in estado["horario"]["sesiones"])
     assert llm.llamadas == ["Redaccion", "OrdenLLM", "Redaccion"]
+
+
+def test_retroalimentacion_por_http(tmp_path):
+    """Calificar con 1 a 5 estrellas; fuera de ese rango es 422 y /estado devuelve la calificación del plan."""
+    c, _ = cliente(tmp_path)
+    with c:
+        h = nuevo(c)
+        assert c.post("/retroalimentacion", json={"estrellas": 3}, headers=h).json()["tipo"] == "rechazada"     # sin plan
+        c.post("/plan", json={"plan": plan_json()}, headers=h)
+        assert c.post("/retroalimentacion", json={"estrellas": 6}, headers=h).status_code == 422
+        assert c.post("/retroalimentacion", json={"estrellas": 0}, headers=h).status_code == 422
+        r = c.post("/retroalimentacion", json={"estrellas": 5}, headers=h).json()
+        assert r["tipo"] == "calificada" and r["estado"]["calificacion"] == 5
+        assert c.get("/estado", headers=h).json()["calificacion"] == 5
 
 
 def test_mover_y_no_hecha_por_http(tmp_path):

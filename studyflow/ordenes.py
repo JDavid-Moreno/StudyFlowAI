@@ -11,6 +11,7 @@ from studyflow.interprete import Opcion, Orden
 from studyflow.llm import duracion_texto, fecha_texto
 from studyflow.models import Actividad, DisponibilidadDia, Franja, Nivel, PlanEntrada
 from studyflow.redactor import filtrar
+from studyflow.retroalimentacion import UsoMLP, uso_mlp
 from studyflow.validador import dias_antes, tolerancia, urgentes, validar
 
 MEDIO_BLOQUE = BLOQUE_MIN / 60 / 2      # menos de esto pendiente no alcanza para un bloque: se da por cumplido
@@ -65,6 +66,7 @@ class ResultadoOrden(BaseModel):
     decision: Decision | None = None                # decision / pregunta: la decisión que queda pendiente
     horario: ResultadoAsignacion | None = None      # aplicada: el horario completo; consulta: la vista pedida
     avisos: list[str] = []
+    mlp: list[UsoMLP] = []                          # aplicada con replanificación: lo que se le pidió al MLP (para la retroalimentación)
 
 
 # --- Utilidades de tiempo y franjas ---------------------------------------------------------------
@@ -412,6 +414,7 @@ def _replanificar(base: PlanVigente, plan: PlanEntrada, fijadas: list[Sesion], a
     avisos = list(avisos or []) + [f"La sesión fijada de {s.actividad} del {fecha_texto(s.dia)} a las {s.inicio:%H:%M} "
                                    "se liberó porque ya no cabe en tu plan." for s in p.soltadas]
     prioridades = {x.nombre: x.prioridad for x in base.horario.actividades}
+    uso: list[UsoMLP] = []
 
     if p.pendientes:
         v = validar(p.capacidad, hoy, "replanificacion")
@@ -430,7 +433,9 @@ def _replanificar(base: PlanVigente, plan: PlanEntrada, fijadas: list[Sesion], a
             cortes = _repartir(p.capacidad, hoy)            # lo que no cabe, repartido antes de asignar
             q = _recortado(p, cortes)
             urg = urgentes(q.capacidad, hoy)
-            r = _asignar(q, desviar(q.capacidad, hoy, mlp), hoy, frozenset(urg))
+            preds = desviar(q.capacidad, hoy, mlp)
+            r = _asignar(q, preds, hoy, frozenset(urg))
+            uso = uso_mlp(q.capacidad, hoy, preds, urg)
             avisos += _avisos_urgentes(q.capacidad, urg & nuevas, hoy)
             incompletas = {x.nombre: round(x.horas_faltantes + cortes.get(x.nombre, 0.0), 6) for x in r.actividades
                            if x.horas_faltantes > 0 or x.nombre in cortes}
@@ -450,7 +455,8 @@ def _replanificar(base: PlanVigente, plan: PlanEntrada, fijadas: list[Sesion], a
 
     horario = _resumen(plan, p.historial + p.fijadas + nuevas_sesiones, prioridades)
     vigente = PlanVigente(plan=plan, horario=horario, fijadas=p.fijadas)
-    return ResultadoOrden(tipo="aplicada", mensaje="Listo, tu horario quedó actualizado.", vigente=vigente, horario=horario, avisos=avisos)
+    return ResultadoOrden(tipo="aplicada", mensaje="Listo, tu horario quedó actualizado.", vigente=vigente, horario=horario, avisos=avisos,
+                          mlp=uso)
 
 
 def crear_plan(plan: PlanEntrada, ahora: datetime, mlp: Predictor) -> ResultadoOrden:

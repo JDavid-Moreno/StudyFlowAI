@@ -24,6 +24,7 @@ let bloques: Bloque[] = [];
 let decision: (DecisionVista & { propuesta: Propuesta; esperaApertura: boolean }) | null = null;
 let pendiente: { propuesta: Propuesta; texto: string } | null = null;
 let marcas: number[] = [];
+let calificacion: number | null = null;
 
 const espera = (ms = 700) => new Promise((r) => setTimeout(r, ms + Math.random() * 300));
 const ctx = (p = plan!, b = bloques): Contexto => ({ plan: p, bloques: b, hoy: hoyISO(), ahora: ahoraMin() });
@@ -58,6 +59,7 @@ function estado(): Estado {
     bloques: bloques.map((b) => ({ ...b })),
     fijadas: bloques.filter((b) => b.fijado).map(({ actividad, dia, inicio, fin }) => ({ actividad, dia, inicio, fin })),
     decision: decision ? { opciones: decision.opciones, faltan_horas: decision.faltan_horas, fecha_critica: decision.fecha_critica } : null,
+    calificacion,
   };
 }
 
@@ -176,6 +178,7 @@ export const apiSimulada: ClienteApi = {
     bloques = pr.bloques;
     decision = null;
     pendiente = null;
+    calificacion = null;
     const top = [...p.actividades].sort((a, b) => PESO[a.prioridad] - PESO[b.prioridad] || a.fecha_limite.localeCompare(b.fecha_limite))[0];
     const avisos = pr.faltan.map((f) => `"${f.actividad}": no cupieron ${f.min / 60} h antes de su entrega.`);
     return resp(
@@ -334,7 +337,16 @@ export const apiSimulada: ClienteApi = {
     bloques = [];
     decision = null;
     pendiente = null;
+    calificacion = null;
     return resp('eliminado', ELIMINADO);
+  },
+
+  async calificar(estrellas) {
+    limitar();
+    await espera(400);
+    if (!plan) return resp('rechazada', 'Todavía no tienes un horario para calificar.');
+    calificacion = estrellas;
+    return resp('calificada', '¡Gracias! Guardé tu calificación de este horario.');
   },
 
   async noHecha(s: Sesion) {

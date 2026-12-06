@@ -40,7 +40,8 @@ def falla_integridad(fn, fragmento: str):
 def test_crea_todas_las_tablas():
     """conectar crea las ocho tablas del esquema."""
     tablas = {fila["name"] for fila in base().execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
-    assert tablas == {"estudiantes", "planes", "actividades", "franjas", "sesiones", "resumen", "orden_pendiente", "decision_pendiente"}
+    assert tablas == {"estudiantes", "planes", "actividades", "franjas", "sesiones", "resumen", "orden_pendiente", "decision_pendiente",
+                      "propuesta", "retro", "retro_actividades"}
 
 
 def test_reconectar_no_borra_nada():

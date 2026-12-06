@@ -248,6 +248,18 @@ export default function App() {
     });
 
   /** Borra el plan en el servidor y deja la pantalla como la primera vez: formulario vacío y sin horario. */
+  /** Botón ya quedó: guarda las estrellas (POST /retroalimentacion). Devuelve si se guardaron. */
+  const calificar = async (estrellas: number) => {
+    let ok = false;
+    await unaVez(async () => {
+      const r = await api.calificar(estrellas);
+      setEstado(r.estado);
+      ok = r.tipo === 'calificada';
+      if (!ok) toast(r.mensaje, 'warn');
+    });
+    return ok;
+  };
+
   const eliminar = () =>
     unaVez(async () => {
       const r = await api.eliminarPlan();
@@ -321,6 +333,7 @@ export default function App() {
             onIntercambiar={intercambiar}
             onNoHecha={noHecha}
             onEliminar={eliminar}
+            onCalificar={calificar}
           />
         )}
       </main>

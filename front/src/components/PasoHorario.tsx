@@ -7,6 +7,7 @@ import {
   COLORES, type Contexto, claveBloque, duracion, indiceColor, opcionesDia, opcionesHora, razonDia, razonIntercambio, semanasPlan, yaEmpezo,
 } from '../utils/horario';
 import type { DatosModal } from './Avisos';
+import { Calificacion } from './Calificacion';
 
 interface Props {
   estado: Estado;
@@ -20,6 +21,7 @@ interface Props {
   onIntercambiar: (a: Bloque, b: Bloque) => void;
   onNoHecha: (b: Bloque) => void;
   onEliminar: () => void;
+  onCalificar: (estrellas: number) => Promise<boolean>;
 }
 
 /** Alto de una hora en el calendario (en px). */
@@ -365,6 +367,8 @@ export function PasoHorario(p: Props) {
             <button className="btn btn-principal" onClick={pedirEliminar}>Eliminar horario</button>
           </div>
         </div>
+
+        <Calificacion calificacion={p.estado.calificacion ?? null} onCalificar={p.onCalificar} onModificar={p.onAbrirChat} />
       </div>
 
       {pop && (

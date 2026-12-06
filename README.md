@@ -20,7 +20,7 @@ El LLM aparece en dos puntos (entender el mensaje y contar el horario) y en ning
 | **MLP**                     | Una red, dos salidas: prioridad de cada actividad y reparto del trabajo en inicio, medio y final          | **Hecho**, entrenado en `modelos/`; se usa desde `studyflow/mlp.py` |
 | Capa de asignación          | Coloca las sesiones en el calendario de forma determinista                                                | **Hecho** (`studyflow/`)                    |
 | Validador de salida + LLM redactor | Redacta el horario en lenguaje natural y comprueba que el texto no invente nada                    | **Hecho** (`studyflow/`, probado con OpenAI) |
-| Persistencia (SQLite)       | Guarda por estudiante su plan, el horario vigente (con las sesiones que fijó), la orden que espera confirmación y la decisión pendiente; es una capa aparte del flujo | **Hecho** (`studyflow/persistencia.py`) |
+| Persistencia (SQLite)       | Guarda por estudiante su plan, el horario vigente (con las sesiones que fijó), la orden que espera confirmación, la decisión pendiente y la calificación de cada horario (sin datos del estudiante); es una capa aparte del flujo | **Hecho** (`studyflow/persistencia.py`) |
 | API (FastAPI)               | Une todas las capas y las expone al front: crear el plan, chat, confirmación, mover e intercambiar bloques | **Hecho** (`studyflow/api.py`, `studyflow/servicio.py`) |
 | Interfaz (front)            | Página web sin login: formulario de tres pasos, calendario semanal editable y asistente de chat           | **Hecho** (`front/`, React + TypeScript + Vite) |
 
@@ -64,14 +64,20 @@ Recibe el plan validado y las dos salidas del MLP y devuelve sesiones `(activida
 
 Es una capa **aparte del flujo**: ninguna capa la importa. La API lee de la base antes de llamar al flujo y guarda el resultado después. Usa `sqlite3` de la librería estándar, sin ORM y sin dependencias nuevas.
 
-- **Qué guarda:** el estudiante (con un identificador anónimo, porque la página no tiene login), su plan vigente (actividades, franjas de disponibilidad, duración de sesión, máximo diario), el horario vigente con la prioridad del MLP y las sesiones que el estudiante fijó, la orden que espera confirmación y la decisión pendiente. No guarda el texto del chat.
-- **Ocho tablas:** `estudiantes`, `planes`, `actividades`, `franjas`, `sesiones`, `resumen`, `orden_pendiente` y `decision_pendiente`. Con `ON DELETE CASCADE`, al borrar un plan se borra todo lo suyo.
+- **Qué guarda:** el estudiante (con un identificador anónimo, porque la página no tiene login), su plan vigente (actividades, franjas de disponibilidad, duración de sesión, máximo diario), el horario vigente con la prioridad del MLP y las sesiones que el estudiante fijó, la orden que espera confirmación, la decisión pendiente y la retroalimentación (abajo). No guarda el texto del chat.
+- **Once tablas:** `estudiantes`, `planes`, `actividades`, `franjas`, `sesiones`, `resumen`, `orden_pendiente`, `decision_pendiente` y, para la retroalimentación, `propuesta`, `retro` y `retro_actividades`. Con `ON DELETE CASCADE`, al borrar un plan se borra todo lo suyo.
 - **Guardar es reemplazar, en una sola transacción:** se guarda todo o nada. Si un cambio deja el plan inviable no se guarda y el estudiante conserva el que tenía. Crear un plan nuevo con el mismo identificador reemplaza al anterior.
 - **Sesiones fijadas:** son sesiones del horario con una marca (`fijada` en `sesiones`), no una tabla aparte. `guardar_plan` las recibe y rechaza (`ValueError`) una que no esté en el horario; `cargar_plan` las devuelve en `PlanGuardado.fijadas`, que es lo que la capa de órdenes recibe en `PlanVigente.fijadas`. Las sesiones pasadas no necesitan marca: la capa de órdenes las toma como hechas por su fecha y hora.
 - **Al cargar, todo vuelve a pasar por Pydantic**, y los `CHECK` del esquema son una segunda barrera para los valores básicos.
 - **Orden pendiente:** una por estudiante (la nueva reemplaza a la anterior) y vence a los 30 minutos, para no aplicar fechas que el intérprete resolvió otro día.
 - **Decisión pendiente:** cuando un cambio no cabe, la `Decision` de la capa de órdenes (plan propuesto con su horario y fijadas, opciones, horas que faltan y fecha crítica) se guarda completa como JSON. Es una por estudiante y vence a los 30 minutos, como la orden. A diferencia de la orden, **se lee sin borrarla** (el estudiante puede escribir otras cosas antes de resolverla), **coexiste con la orden pendiente** (responder a una decisión es una orden que también se confirma) y la borra `guardar_plan` en su misma transacción, porque hablaba del plan que había.
-- **Pruebas:** 35, con una base en memoria. Cubren el esquema, guardar y cargar, el reemplazo, que un fallo a mitad de camino conserve el plan anterior, que los estudiantes no se mezclen, las sesiones fijadas, las órdenes y las decisiones pendientes, y 874 planes aleatorios (con fijadas al azar) que se guardan y se recuperan sin diferencias.
+- **Retroalimentación** (paso 8 del notebook, `studyflow/retroalimentacion.py`): cuando el estudiante pulsa *Ya quedó* y califica su horario con 1 a 5 estrellas, se guarda lo que el MLP propuso al crear el plan y el horario que el estudiante dejó, para analizarlo después fuera de línea (el MLP no se reentrena ahora).
+  - **Al crear el plan** (en su primera asignación; si no cupo, cuando se resuelve la decisión) la tabla `propuesta` guarda una foto por estudiante: de cada actividad, las entradas del MLP sin escalar (días, horas, ventana y carga), su prioridad y su perfil, si fue urgente (predicción fija, que hay que dejar fuera al entrenar) y las horas que quedaron en cada tramo de su ventana. Cada cambio aplicado después suma uno a `cambios`.
+  - **Al calificar**, `retro` guarda las estrellas, la versión del modelo (los primeros 12 caracteres del SHA-256 de `studyflow_mlp.keras`), el día de la semana en que se creó el plan, el número de actividades, la duración de sesión, el máximo diario, las horas disponibles, los cambios y las sesiones fijadas; `retro_actividades`, por actividad, lo de la propuesta junto al reparto final por tramo, las horas asignadas y el estado. La diferencia entre el reparto propuesto y el final es lo que corrigió el estudiante.
+  - **Una por plan:** si vuelve a calificar, se reemplaza con el mismo identificador. Un plan nuevo empieza sin calificación y la anterior se conserva.
+  - **Anónima:** `retro` y `retro_actividades` no tienen nombres de actividad ni identificador de estudiante, y las fechas son relativas. Solo la fila de `propuesta` sabe cuál es la calificación de su plan, y se borra con un plan nuevo o al eliminar el horario.
+  - Un plan creado antes de esta función también se puede calificar: sin propuesta, lo del MLP y los cambios quedan vacíos.
+- **Pruebas:** 37 en `tests/test_persistencia.py` y 8 en `tests/test_retroalimentacion.py` (reparto por tramos, entradas del MLP con una urgente, filas sin nombres, una calificación por plan y que no se liga al estudiante), con una base en memoria. Cubren el esquema, guardar y cargar, el reemplazo, que un fallo a mitad de camino conserve el plan anterior, que los estudiantes no se mezclen, las sesiones fijadas, las órdenes y las decisiones pendientes, y 874 planes aleatorios (con fijadas al azar) que se guardan y se recuperan sin diferencias.
 - Las bases `*.db` están en el `.gitignore`: contienen datos de estudiantes y no deben subirse al repositorio.
 
 ### Capa de órdenes (`StudyFlow_CapaOrdenes.ipynb`)
@@ -116,7 +122,7 @@ La API no tiene notebook: es la capa que junta las demás. `servicio.py` tiene l
 |-------------------------------|----------------------------------------------------------------------------------------------------------------------|
 | `GET /salud`                  | Comprueba que la API está arriba                                                                                     |
 | `POST /estudiantes`           | Crea un estudiante anónimo (201)                                                                                     |
-| `GET /estado`                 | Plan, horario, `bloques` ya agrupados para el calendario, sesiones fijadas y decisión pendiente                      |
+| `GET /estado`                 | Plan, horario, `bloques` ya agrupados para el calendario, sesiones fijadas, decisión pendiente y `calificacion` (estrellas del plan, o `null`) |
 | `POST /plan`                  | Crea el plan desde el formulario. Si ya hay uno responde `confirmar_reemplazo` y solo lo reemplaza con `reemplazar: true` |
 | `DELETE /plan`                | Elimina el plan, el horario y lo pendiente del estudiante (el identificador se conserva) y deja el estado vacío; si no había plan, responde igual |
 | `POST /mensaje`               | Chat: el intérprete entiende la frase (1 a 500 caracteres) y devuelve una confirmación, una pregunta o una consulta |
@@ -124,8 +130,9 @@ La API no tiene notebook: es la capa que junta las demás. `servicio.py` tiene l
 | `POST /sesiones/mover`        | Mueve las sesiones de una actividad, o un solo bloque si se envía `hora_origen`; con `hora_origen` y `hora_inicio` solo se mueve ese bloque y no se replanifica nada más. Las horas van en :00 o :30 |
 | `POST /sesiones/intercambiar` | Intercambia dos bloques por su día y hora de inicio                                                                   |
 | `POST /sesiones/no-hecha`     | El botón *no la hice*                                                                                                |
+| `POST /retroalimentacion`     | Califica el plan vigente con `estrellas` de 1 a 5 (422 fuera de ese rango); una por plan, se reemplaza si ya había una |
 
-Las respuestas traen un `tipo` (`confirmacion`, `confirmar_reemplazo`, `aplicada`, `decision`, `pregunta`, `consulta`, `cancelada`, `descartada`, `rechazada`, `aclaracion`, `fuera_de_alcance`, `sin_pendiente` o `eliminado`), el `mensaje`, el texto del horario cuando cambió, los avisos y el `estado` actualizado.
+Las respuestas traen un `tipo` (`confirmacion`, `confirmar_reemplazo`, `aplicada`, `decision`, `pregunta`, `consulta`, `cancelada`, `descartada`, `rechazada`, `aclaracion`, `fuera_de_alcance`, `sin_pendiente`, `eliminado` o `calificada`), el `mensaje`, el texto del horario cuando cambió, los avisos y el `estado` actualizado.
 
 **Reglas de diseño:**
 
@@ -137,7 +144,7 @@ Las respuestas traen un `tipo` (`confirmacion`, `confirmar_reemplazo`, `aplicada
 - **Límites** (en memoria, por lo que la API debe correr con **un solo proceso**): 10 peticiones por minuto por estudiante (429), 20 estudiantes nuevos por hora por IP y 500 llamadas al LLM por día en total. Superado el tope del LLM, el chat no puede interpretar y el redactor usa su plantilla; el resto de la API sigue funcionando.
 - **CORS** solo para los orígenes de `STUDYFLOW_CORS` (por defecto el servidor de desarrollo del front, `http://localhost:5173`).
 
-**Pruebas:** `tests/test_servicio.py` (24, 7 de ellas con el ejemplo con margen del front, uno por cada día de la semana) prueba la lógica con el MLP real, un predictor fijo y un LLM guionado; `tests/test_api.py` (10, más 1 con el LLM real) prueba las rutas con una base en memoria: identificación, límites, validaciones (422), reemplazo de plan, mover un bloque, intercambiar, chat con confirmación y los errores.
+**Pruebas:** `tests/test_servicio.py` (26, 7 de ellas con el ejemplo con margen del front, uno por cada día de la semana) prueba la lógica con el MLP real, un predictor fijo y un LLM guionado; `tests/test_api.py` (11, más 1 con el LLM real) prueba las rutas con una base en memoria: identificación, límites, validaciones (422), reemplazo de plan, mover un bloque, intercambiar, chat con confirmación, calificar y los errores.
 
 ### Interfaz (`front/`)
 
@@ -147,7 +154,7 @@ La página va en tres pasos:
 
 1. **Disponibilidad:** rango de fechas (hasta 30 días), días de estudio y una o varias franjas por día, con un botón para repetir la semana en las siguientes, la duración máxima de cada sesión y el máximo de horas por día (opcional, entre 0,5 y 8). Tres botones rellenan el formulario: *Rellenar con un ejemplo* (un plan que cabe, desde hoy), *Ejemplo con margen* (desde mañana, un proyecto al que le falta 1 h: se crea igual, con el aviso y la hora en *Sin asignar*) y *Ejemplo urgente* (desde mañana, un quiz a 1 día y una exposición a 2: se crean con un aviso cada una y quedan en los primeros días). Las horas de hoy que ya pasaron no cuentan: el servidor planifica desde la próxima media hora.
 2. **Actividades:** nombre, fecha límite, horas estimadas (0,5 a 100), prioridad y dificultad. Antes de enviar, el front avisa de lo que el validador rechazaría (nombres repetidos, fechas ya pasadas, ninguna jornada con disponibilidad antes de la entrega, franjas traslapadas, horas fuera de rango); que las horas quepan lo decide la API.
-3. **Horario:** calendario semanal con una pieza por bloque, un color por actividad, botones *Anterior* y *Siguiente* para recorrer las semanas del plan (cada una rotulada, por ejemplo *Semana 2 · 7-13 dic*), indicadores de la semana visible (horas planificadas y día más cargado), los avisos de la API y, si algo quedó sin asignar, un acceso directo al asistente para resolverlo.
+3. **Horario:** calendario semanal con una pieza por bloque, un color por actividad, botones *Anterior* y *Siguiente* para recorrer las semanas del plan (cada una rotulada, por ejemplo *Semana 2 · 7-13 dic*), indicadores de la semana visible (horas planificadas y día más cargado), los avisos de la API y, si algo quedó sin asignar, un acceso directo al asistente para resolverlo. Debajo, el botón **Ya quedó** abre la calificación con 5 estrellas (se rellenan hasta donde está el mouse y un clic guarda; solo enteros). Con 1 o 2 estrellas pregunta *¿Deseas modificar algo?*: si dice que sí, abre el asistente y, al pulsar *Ya quedó* otra vez, vuelve a preguntar; la nueva calificación reemplaza la anterior. Si dice que no, queda la que dio.
 
 **Cambios desde el calendario** (se aplican de una vez, después de una ventana de confirmación):
 
@@ -160,6 +167,8 @@ Lo que el estudiante mueve o intercambia queda fijado y la replanificación no l
 **Asistente:** un chat lateral, con botón flotante, que manda el mensaje a `POST /mensaje` (máximo 500 caracteres). Lo que el LLM entiende se muestra como una confirmación con *Aplicar* y *Descartar*, y cuando lo pedido no cabe aparecen las tres opciones de la decisión pendiente (abrir más tiempo, recortar o cancelar). El horario contado por el redactor aparece en el chat al consultar, crear el plan o aplicar un cambio. Si el primer plan no cabe, no hay horario todavía: el asistente se abre solo con las opciones y el calendario aparece al resolverla.
 
 **Al recargar** la página, `GET /estado` devuelve el plan, el horario y la decisión pendiente. La orden que esperaba confirmación no la expone la API, así que el front guarda su texto en el navegador por 30 minutos. Si el servidor ya no conoce el identificador (404), el front lo borra, avisa y empieza de nuevo.
+
+**Modo claro y oscuro:** la página arranca en claro y un interruptor arriba a la izquierda la cambia; la elección se guarda en el navegador. Los colores son variables de CSS que el modo oscuro redefine (detalle en `front/README.md`).
 
 **Dos clientes de la API** (`front/src/api/`): el real (`real.ts`), que es el que se usa por defecto, y uno simulado (`simulada.ts`) con `VITE_API_MODO=simulada`, para trabajar solo el diseño sin levantar el back.
 
@@ -204,7 +213,8 @@ Los objetivos se cumplen con margen, pero la regresión lineal también los cump
 │   ├── interprete.py                    Intérprete de órdenes
 │   ├── redactor.py                      Redactor y validador de salida
 │   ├── ordenes.py                       Aplicación de cada orden al plan vigente y decisión pendiente
-│   ├── persistencia.py                  Base SQLite: estudiantes, plan, horario con fijadas, orden y decisión pendientes
+│   ├── persistencia.py                  Base SQLite: estudiantes, plan, horario con fijadas, orden y decisión pendientes, retroalimentación
+│   ├── retroalimentacion.py             Propuesta del MLP, reparto por tramos y filas sin nombres de cada calificación
 │   ├── servicio.py                      Lógica de la API: junta persistencia, intérprete, capa de órdenes y redactor
 │   ├── api.py                           Rutas de FastAPI, límites de uso y CORS
 │   └── mlp.py                           Entradas del MLP y predicción con la red guardada
@@ -215,7 +225,7 @@ Los objetivos se cumplen con margen, pero la regresión lineal también los cump
 │   ├── StudyFlow_CapaValidacion.ipynb   Pydantic, capacidad efectiva y validador de coherencia
 │   ├── StudyFlow_CapaAsignacion.ipynb   Algoritmo de asignación de sesiones
 │   ├── StudyFlow_CapaLLM.ipynb          Intérprete, redactor, validador de salida y pruebas con el LLM real
-│   ├── StudyFlow_Persistencia.ipynb     Esquema SQLite, guardar y cargar el plan y las fijadas, orden y decisión pendientes
+│   ├── StudyFlow_Persistencia.ipynb     Esquema SQLite, guardar y cargar el plan y las fijadas, orden y decisión pendientes, retroalimentación
 │   └── StudyFlow_CapaOrdenes.ipynb      Aplicación de cada orden, decisión pendiente, ejemplo completo y pruebas
 ├── data/
 │   ├── dataset_studyflow.csv            Dataset v1 (secciones 2.1 a 2.5 del notebook del MLP)
@@ -320,7 +330,7 @@ uv run pytest -v                           # lo mismo, una línea por prueba
 uv run pytest tests/test_flujo.py -v       # solo el flujo completo
 ```
 
-El resultado esperado es `410 passed, 38 deselected`. Los 38 `deselected` no son un error: son las pruebas con el **LLM real**, que se apartan por defecto porque necesitan la clave de OpenAI, gastan saldo y el LLM no siempre responde igual.
+El resultado esperado es `421 passed, 38 deselected`. Los 38 `deselected` no son un error: son las pruebas con el **LLM real**, que se apartan por defecto porque necesitan la clave de OpenAI, gastan saldo y el LLM no siempre responde igual.
 
 | Archivo                     | Qué prueba                                                                                           |
 |-----------------------------|------------------------------------------------------------------------------------------------------|
@@ -331,9 +341,10 @@ El resultado esperado es `410 passed, 38 deselected`. Los 38 `deselected` no son
 | `test_llm.py`, `test_interprete.py`, `test_redactor.py` | Cliente, intérprete (36 casos que cubren las 13 acciones, rangos de varios días, mover un solo bloque, decisiones pendientes y puertas de seguridad, y 8 pruebas del contexto del plan: el número del día, el prompt con las entregas y los días, y actividades por una parte del nombre) y redactor, todo con un LLM simulado |
 | `test_mlp.py`               | Entradas del MLP calculadas a mano y predicciones con la red guardada                                |
 | `test_persistencia.py`      | Esquema, guardar y cargar el plan, reemplazo, sesiones fijadas, transacción que se deshace si algo falla, órdenes y decisiones pendientes y 874 planes aleatorios (con fijadas) que se guardan y recuperan sin diferencias |
+| `test_retroalimentacion.py` | Retroalimentación: reparto por tramos, entradas del MLP con una urgente, filas sin nombres, una calificación por plan y que no se liga al estudiante |
 | `test_ordenes.py`           | Capa de órdenes con el MLP real: utilidades, crear el plan, cada orden, mover un solo bloque (con hora exacta, sin replanificar, y por chat sin hora según el tercio de la ventana), intercambiar, decisión pendiente (recortar, abrir tiempo, cancelar), el reintento de la asignación y 60 secuencias aleatorias de 8 órdenes que no violan ninguna regla ni pierden historial |
-| `test_servicio.py`          | Lógica de la API: reemplazo de plan, chat con confirmación, decisión pendiente, recorte, mover y intercambiar bloques, eliminar el horario, y que un rechazo no cambie nada |
-| `test_api.py`               | Rutas de FastAPI con una base en memoria: identificación (404), límites (429), validaciones (422), flujos completos y errores |
+| `test_servicio.py`          | Lógica de la API: reemplazo de plan, chat con confirmación, decisión pendiente, recorte, mover y intercambiar bloques, eliminar el horario, calificar (propuesta al crear, cambios, una por plan, primer plan con decisión) y que un rechazo no cambie nada |
+| `test_api.py`               | Rutas de FastAPI con una base en memoria: identificación (404), límites (429), validaciones (422), flujos completos, calificar y errores |
 | `test_flujo.py`             | **Flujo completo**: mensaje -> intérprete -> validador -> MLP -> asignación -> redactor -> JSON para el front. Crear un plan, mover una sesión y replanificar con el MLP (ver abajo), una entrega urgente que llega al front sin consultar al MLP, planes inviables que deben detenerse en el validador y 150 planes aleatorios |
 
 ### El flujo completo, paso a paso (`test_flujo.py`)
@@ -391,7 +402,7 @@ Para que funcionen:
 uv run pytest -m llm_real -v -s      # -s muestra los textos que escribe el LLM
 ```
 
-Para correr **todo junto** (las 410 normales y las 38 reales): `uv run pytest -m ""`.
+Para correr **todo junto** (las 421 normales y las 38 reales): `uv run pytest -m ""`.
 
 Qué tener presente:
 
@@ -419,7 +430,8 @@ Las secciones de arriba describen el sistema tal como está hoy: cada punto de e
 | 5     | Tolerancia de factibilidad               | Antes el margen era 0: con 21 h de trabajo y 20 h libres el plan no cabía. Ahora hay una tolerancia por fecha límite, según la carga acumulada: sin margen hasta 12 h de carga acumulada, 1 h hasta 18 h, 1 h 30 min hasta 25 h, 2 h hasta 30 h y 2 h 30 min por encima. Lo que no cabe se reparte entre las actividades (más a las grandes, poco a las de prioridad o dificultad alta, nada a las de menos de 3 h salvo que no quede otra), queda sin asignar con un aviso, y una decisión solo pide lo que se pasa del margen. | **Hecho** |
 | 6     | El LLM entiende el contexto del plan     | El intérprete recibe un resumen del plan (actividades, fechas límite y días con tiempo de estudio) y entiende el número del día (*el viernes 27*), una actividad por una parte del nombre o por su entrega, y un día que no coincide con el número pide aclaración. | **Hecho** |
 | 7     | Actividades con entrega a 1 o 2 días     | Antes el validador las rechazaba (ventana mínima de 3 días). Ahora se aceptan con una advertencia (`R2B_ENTREGA_URGENTE`) y no pasan por el MLP: `desviar`, en la capa de asignación, les da una predicción fija (primero y lo antes posible) y el MLP ve solo lo demás. No hizo falta una capa nueva. **El MLP no cambia ni se reentrena**: sigue pensado para 3 días o más. | **Hecho** |
-| 8     | Retroalimentación de los estudiantes     | Al final del horario se preguntará *¿te sirvió este horario?* y habrá un botón *Ya quedó*. Se guardarán las entradas del MLP, sus salidas y el reparto final, sin nombres de actividad. El MLP no se reentrena por ahora: el aprendizaje, si se hace, será fuera de línea, en un notebook. | Pendiente |
+| 8     | Retroalimentación de los estudiantes     | Debajo del horario, el botón *Ya quedó* abre la calificación con 1 a 5 estrellas; con 1 o 2 se ofrece modificar el horario y volver a calificar. Se guardan, una por plan y sin nombres ni identificador, las entradas del MLP, sus salidas, el reparto propuesto y el final. El MLP no se reentrena por ahora: el aprendizaje, si se hace, será fuera de línea, en un notebook. | **Hecho** |
+| 9     | Modo oscuro                              | Interruptor arriba a la izquierda; la página arranca en claro y recuerda la elección. Los colores son variables de CSS con su versión oscura. | **Hecho** |
 
 Al terminar estos puntos se prepara el despliegue; esa parte todavía no está definida.
 
