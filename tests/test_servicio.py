@@ -6,7 +6,7 @@ import pytest
 from conftest import LLMGuion, PredictorFijo, act, dias, f, plan
 from studyflow.asignacion import Sesion
 from studyflow.models import PlanEntrada
-from studyflow.persistencia import conectar, tomar_orden_pendiente
+from studyflow.persistencia import conectar, leer_propuesta, tomar_orden_pendiente
 from studyflow.servicio import AVISO_REEMPLAZO, Servicio
 
 AHORA = datetime(2026, 11, 2, 8, 0)      # lunes, antes de la primera franja
@@ -89,6 +89,38 @@ def test_primer_plan_que_no_cabe_se_resuelve_con_la_decision(con):
     assert confirmar.tipo == "confirmacion" and "Quedaría así" in confirmar.mensaje
     hecho = s.confirmar(e, aceptar=True)
     assert hecho.tipo == "aplicada" and hecho.estado.plan is not None and hecho.estado.decision is None
+
+
+# --- Retroalimentación ----------------------------------------------------------------------------
+def test_calificar_el_plan(con):
+    """Al crear el plan se guarda la propuesta del MLP; cada cambio cuenta; calificar es una vez por plan y un plan nuevo empieza de cero."""
+    e, s = con_plan(con)
+    prop = leer_propuesta(con, e)
+    assert prop.propuesta is not None and prop.cambios == 0
+    assert [a.nombre for a in prop.propuesta.actividades] == ["Parcial de IA", "Taller"] and all(a.mlp for a in prop.propuesta.actividades)
+    taller = next(x for x in s.estado(e).horario.sesiones if x.actividad == "Taller" and x.dia > HOY)
+    assert s.mover(e, "Taller", taller.dia, HOY + timedelta(days=3), time(19), hora_origen=taller.inicio).tipo == "aplicada"
+    assert leer_propuesta(con, e).cambios == 1
+    r = s.calificar(e, 2)
+    assert r.tipo == "calificada" and r.estado.calificacion == 2
+    assert s.calificar(e, 4).estado.calificacion == 4 and con.execute("SELECT COUNT(*) FROM retro").fetchone()[0] == 1
+    fila = con.execute("SELECT estrellas, cambios, fijadas, n_actividades FROM retro").fetchone()
+    assert tuple(fila) == (4, 1, 1, 2)
+    assert s.crear_plan(e, plan_base(), reemplazar=True).estado.calificacion is None
+    assert con.execute("SELECT COUNT(*) FROM retro").fetchone()[0] == 1                  # la del plan anterior se conserva
+
+
+def test_calificar_sin_plan_y_primer_plan_con_decision(con):
+    """Sin plan no hay qué calificar. Si el primer plan no cupo, la propuesta se guarda cuando la decisión se resuelve."""
+    s, _ = servicio(con, {"accion": "responder_decision", "opcion": "recortar", "protegidas": []})
+    e = s.nuevo_estudiante()
+    assert s.calificar(e, 5).tipo == "rechazada"
+    assert s.crear_plan(e, plan_base(horas_parcial=20), reemplazar=False).tipo == "decision"
+    assert leer_propuesta(con, e).propuesta is None
+    s.mensaje(e, "recorta lo que haga falta")
+    assert s.confirmar(e, aceptar=True).tipo == "aplicada"
+    prop = leer_propuesta(con, e)
+    assert prop.propuesta is not None and prop.cambios == 0
 
 
 # --- Mensajes del chat ----------------------------------------------------------------------------
