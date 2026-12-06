@@ -10,12 +10,15 @@ from studyflow.interprete import Llamar, Opcion, Orden, OrdenValida, contexto_de
 from studyflow.models import PlanEntrada
 from studyflow.ordenes import Decision, PlanVigente, Predictor, ResultadoOrden, _bloques, aplicar, crear_plan, marcar_no_hecha, \
     proponer_recorte, texto_recorte
-from studyflow.persistencia import (cargar_plan, descartar_decision_pendiente, descartar_orden_pendiente, eliminar_plan, guardar_decision_pendiente,
-                                    guardar_orden_pendiente, guardar_plan, leer_decision_pendiente, nuevo_estudiante, tomar_orden_pendiente)
+from studyflow.persistencia import (cargar_plan, contar_cambio, descartar_decision_pendiente, descartar_orden_pendiente, eliminar_plan,
+                                    guardar_decision_pendiente, guardar_orden_pendiente, guardar_plan, guardar_propuesta, guardar_retro,
+                                    iniciar_propuesta, leer_decision_pendiente, leer_propuesta, nuevo_estudiante, tomar_orden_pendiente)
 from studyflow.redactor import redactar
+from studyflow.retroalimentacion import armar_retro, propuesta
 
 AVISO_REEMPLAZO = "Ya tienes un plan. Si creas uno nuevo, el anterior y sus cambios se eliminarán. ¿Quieres continuar?"
 ELIMINADO = "Listo, eliminé tu horario. Cuando quieras, crea uno nuevo con el formulario."
+CALIFICADA = "¡Gracias! Guardé tu calificación de este horario."
 SIN_PENDIENTE = "No tengo ningún cambio esperando tu confirmación (o pasaron más de 30 minutos). Pídemelo de nuevo."
 
 
@@ -45,13 +48,14 @@ class Estado(BaseModel):
     bloques: list[Bloque] = []
     fijadas: list[Sesion] = []
     decision: DecisionVista | None = None
+    calificacion: int | None = None     # estrellas que el estudiante le dio a este plan, si ya lo calificó
 
 
 class Respuesta(BaseModel):
     """Respuesta de toda petición que puede cambiar algo."""
 
     tipo: Literal["confirmacion", "confirmar_reemplazo", "aplicada", "decision", "pregunta", "consulta", "cancelada", "descartada",
-                  "rechazada", "aclaracion", "fuera_de_alcance", "sin_pendiente", "eliminado"]
+                  "rechazada", "aclaracion", "fuera_de_alcance", "sin_pendiente", "eliminado", "calificada"]
     mensaje: str
     texto_horario: str | None = None    # el horario contado por el redactor (o su plantilla)
     avisos: list[str] = []
@@ -83,7 +87,9 @@ class Servicio:
             return Estado(decision=vista)
         bloques = [Bloque(actividad=b[0].actividad, dia=b[0].dia, inicio=b[0].inicio, fin=b[-1].fin, fijado=any(s in g.fijadas for s in b))
                    for b in _bloques(g.horario.sesiones)]
-        return Estado(plan=g.plan, horario=g.horario, bloques=bloques, fijadas=g.fijadas, decision=vista)
+        prop = leer_propuesta(self.con, e)
+        return Estado(plan=g.plan, horario=g.horario, bloques=bloques, fijadas=g.fijadas, decision=vista,
+                      calificacion=prop.estrellas if prop else None)
 
     # --- Peticiones --------------------------------------------------------------------------------
     def crear_plan(self, e: str, plan: PlanEntrada, reemplazar: bool) -> Respuesta:
@@ -93,6 +99,7 @@ class Servicio:
         r = crear_plan(plan, self.ahora, self.mlp)
         if r.tipo != "rechazada":
             descartar_orden_pendiente(self.con, e)      # hablaba del plan anterior; la decisión la reemplaza _guardar
+            iniciar_propuesta(self.con, e)              # plan nuevo: espera su propuesta y su calificación
         return self._guardar(e, r)
 
     def mensaje(self, e: str, texto: str) -> Respuesta:
@@ -146,6 +153,17 @@ class Servicio:
             return Respuesta(tipo="rechazada", mensaje="Todavía no tienes un plan.", estado=self.estado(e))
         return self._guardar(e, marcar_no_hecha(vigente, sesion, self.ahora, self.mlp, d))
 
+    def calificar(self, e: str, estrellas: int) -> Respuesta:
+        """Botón ya quedó: guarda las estrellas con lo que propuso el MLP y el horario vigente, sin nombres. Una por plan: se reemplaza."""
+        g = cargar_plan(self.con, e)
+        if g is None:
+            return Respuesta(tipo="rechazada", mensaje="Todavía no tienes un horario para calificar.", estado=self.estado(e))
+        prop = leer_propuesta(self.con, e)
+        retro = armar_retro(estrellas, g.plan, g.horario, g.fijadas, prop.propuesta if prop else None,
+                            prop.cambios if prop and prop.propuesta else None, getattr(self.mlp, "version", "desconocido"), self.ahora.date())
+        guardar_retro(self.con, e, retro)
+        return Respuesta(tipo="calificada", mensaje=CALIFICADA, estado=self.estado(e))
+
     def eliminar_plan(self, e: str) -> Respuesta:
         """Botón eliminar horario: borra el plan y lo pendiente; si no había plan, no pasa nada."""
         eliminar_plan(self.con, e)
@@ -157,6 +175,7 @@ class Servicio:
         texto = None
         if r.tipo == "aplicada":
             guardar_plan(self.con, e, r.vigente.plan, self.ahora.date(), r.vigente.horario, r.vigente.fijadas)
+            self._retro_al_aplicar(e, r)
             texto = self._redactar(r.vigente.horario)
         elif r.tipo in ("decision", "pregunta"):
             guardar_decision_pendiente(self.con, e, r.decision)
@@ -165,6 +184,16 @@ class Servicio:
         elif r.tipo == "consulta":
             texto = self._redactar(r.horario)
         return Respuesta(tipo=r.tipo, mensaje=r.mensaje, texto_horario=texto, avisos=r.avisos, estado=self.estado(e))
+
+    def _retro_al_aplicar(self, e: str, r: ResultadoOrden) -> None:
+        """La primera asignación de un plan nuevo guarda su propuesta; las siguientes cuentan como cambios."""
+        prop = leer_propuesta(self.con, e)
+        if prop is None:
+            return
+        if prop.propuesta is None and prop.retro_id is None:
+            guardar_propuesta(self.con, e, propuesta(r.vigente.plan, r.vigente.horario, r.mlp, self.ahora.date()))
+        else:
+            contar_cambio(self.con, e)
 
     def _redactar(self, horario: ResultadoAsignacion) -> str:
         """El horario de hoy en adelante, contado por el redactor (si el LLM falla o inventa algo, la plantilla)."""
