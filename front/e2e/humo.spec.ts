@@ -81,3 +81,19 @@ test('descargar PDF: abre la impresión con todas las semanas y nada más de la 
   expect(await page.locator('.imprimible .sesion').count()).toBeGreaterThan(0);
   await expect(page.locator('.imprimible')).toContainText('Tu horario de estudio');
 });
+
+test('agregar a mi calendario: descarga un .ics válido con las sesiones y las entregas', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Estoy de acuerdo' }).click();
+  await page.getByRole('button', { name: 'Rellenar con un ejemplo' }).click();
+  await page.getByRole('button', { name: /Generar/ }).click();
+  await expect(page.locator('.sesion').first()).toBeVisible({ timeout: 15_000 });
+  const [descarga] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Agregar a mi calendario' }).click()]);
+  expect(descarga.suggestedFilename()).toMatch(/^Horario StudyFlow \d{4}-\d{2}-\d{2}\.ics$/);
+  const ics = await (await import('node:fs/promises')).readFile(await descarga.path(), 'utf-8');
+  expect(ics.startsWith('BEGIN:VCALENDAR\r\n') && ics.trimEnd().endsWith('END:VCALENDAR')).toBe(true);
+  expect(ics.split('\r\n').every((l) => new TextEncoder().encode(l).length <= 75)).toBe(true);
+  expect((ics.match(/SUMMARY:Entrega: /g) ?? []).length).toBe(4);                  // las 4 entregas del ejemplo
+  expect((ics.match(/SUMMARY:Estudiar: /g) ?? []).length).toBeGreaterThan(0);
+  await expect(page.getByRole('dialog').getByText('Agrega tu horario a tu calendario')).toBeVisible();
+});

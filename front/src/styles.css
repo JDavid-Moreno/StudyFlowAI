@@ -402,3 +402,7 @@ body:has(.privacidad){padding-bottom:110px}
   .imprimible .sesion.corta b{-webkit-line-clamp:1;font-size:10.5px}
   .imprimible .sesion.corta span{font-size:9.5px}
 }
+
+/* Instrucciones del archivo de calendario (.ics) */
+.instrucciones-ics p{margin-bottom:8px}
+.instrucciones-ics ul{margin:0 0 10px 18px;font-size:14px;color:var(--texto-suave);display:grid;gap:4px}

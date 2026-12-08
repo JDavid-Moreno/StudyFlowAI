@@ -9,6 +9,7 @@ import {
 import type { DatosModal } from './Avisos';
 import { Calificacion } from './Calificacion';
 import { HorarioImprimible } from './HorarioImprimible';
+import { descargarIcs } from '../utils/ics';
 
 interface Props {
   estado: Estado;
@@ -138,6 +139,27 @@ export function PasoHorario(p: Props) {
     window.addEventListener('afterprint', () => (document.title = titulo), { once: true });
     p.toast('En la ventana que se abre, elige "Guardar como PDF" como destino.', 'ok');
     setTimeout(() => window.print(), 50);
+  };
+
+  /** Descarga el .ics y explica cómo agregarlo al calendario del celular o del computador. */
+  const calendario = () => {
+    descargarIcs(estado, hoy);
+    p.confirmar({
+      titulo: 'Agrega tu horario a tu calendario',
+      contenido: (
+        <div className="instrucciones-ics">
+          <p>Se descargó el archivo <b>Horario StudyFlow {hoy}.ics</b> con tus sesiones desde hoy y tus entregas, con un aviso 15 minutos antes de cada sesión. No necesitas cuenta en StudyFlow.</p>
+          <ul>
+            <li><b>iPhone o Mac:</b> abre el archivo y toca <i>Agregar todo</i>.</li>
+            <li><b>Google Calendar:</b> en la web, <i>Configuración</i> &gt; <i>Importar y exportar</i> &gt; <i>Importar</i>. En Android no se puede desde la app.</li>
+            <li><b>Outlook:</b> abre el archivo, o <i>Agregar calendario</i> &gt; <i>Cargar desde archivo</i>.</li>
+          </ul>
+          <p>Es una copia de tu horario de hoy: si lo cambias aquí, tu calendario no se entera. Te recomendamos importarlo en un calendario aparte (por ejemplo, "StudyFlow") para borrarlo y volver a importarlo cuando cambie.</p>
+        </div>
+      ),
+      ok: 'Entendido',
+      soloOk: true,
+    });
   };
 
   const moverADia = (b: Bloque, dia: string) => {
@@ -374,6 +396,7 @@ export function PasoHorario(p: Props) {
           </div>
 
           <div className="acciones">
+            <button className="btn btn-sec" onClick={calendario}>Agregar a mi calendario</button>
             <button className="btn btn-sec" onClick={descargar}>Descargar PDF</button>
             <button className="btn btn-principal" onClick={pedirEliminar}>Eliminar horario</button>
           </div>
