@@ -1,4 +1,4 @@
-"""Persistencia con SQLite (esquema, plan y horario, orden y decisión pendientes, retroalimentación). Ver StudyFlow_Persistencia.ipynb."""
+"""Persistencia con SQLite (esquema, plan y horario, orden y decisión pendientes, retroalimentación, inactivos). Ver StudyFlow_Persistencia.ipynb."""
 import sqlite3
 import uuid
 from datetime import date, datetime, timedelta
@@ -76,6 +76,11 @@ CREATE TABLE IF NOT EXISTS decision_pendiente (
     estudiante_id TEXT PRIMARY KEY REFERENCES estudiantes(id) ON DELETE CASCADE,
     decision      TEXT NOT NULL,
     creada_en     TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS ultima_visita (
+    estudiante_id TEXT PRIMARY KEY REFERENCES estudiantes(id) ON DELETE CASCADE,
+    visto_en      TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS propuesta (
@@ -337,3 +342,25 @@ def guardar_retro(con: sqlite3.Connection, estudiante_id: str, retro: Retro) -> 
                           a.x_carga, a.prioridad_mlp, *tres(a.perfil), *tres(a.propuesto), *tres(a.final), a.horas_solicitadas,
                           a.horas_asignadas, a.estado) for i, a in enumerate(retro.actividades)])
     return retro_id
+
+
+# --- Estudiantes inactivos (paso 9) ---------------------------------------------------------------
+
+DIAS_INACTIVO = 7
+
+
+def registrar_visita(con: sqlite3.Connection, estudiante_id: str, ahora: datetime | None = None) -> None:
+    """Anota que el estudiante usó la página (cualquier petición, también leer su estado)."""
+    with con:
+        con.execute("INSERT OR REPLACE INTO ultima_visita VALUES (?, ?)",
+                    (estudiante_id, (ahora or datetime.now()).isoformat(timespec="seconds")))
+
+
+def limpiar_inactivos(con: sqlite3.Connection, ahora: datetime | None = None, dias: int = DIAS_INACTIVO) -> int:
+    """Borra a los estudiantes sin uso en `dias` días (por su última visita o, si no tiene, por su creación) con todo lo suyo.
+    Las calificaciones (`retro`) se conservan: no apuntan a ningún estudiante."""
+    limite = ((ahora or datetime.now()) - timedelta(days=dias)).isoformat(timespec="seconds")
+    with con:
+        cur = con.execute("""DELETE FROM estudiantes WHERE COALESCE(
+                                 (SELECT visto_en FROM ultima_visita v WHERE v.estudiante_id = estudiantes.id), creado_en) < ?""", (limite,))
+    return cur.rowcount

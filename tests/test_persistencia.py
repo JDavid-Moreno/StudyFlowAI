@@ -41,7 +41,7 @@ def test_crea_todas_las_tablas():
     """conectar crea las ocho tablas del esquema."""
     tablas = {fila["name"] for fila in base().execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
     assert tablas == {"estudiantes", "planes", "actividades", "franjas", "sesiones", "resumen", "orden_pendiente", "decision_pendiente",
-                      "propuesta", "retro", "retro_actividades"}
+                      "propuesta", "retro", "retro_actividades", "ultima_visita"}
 
 
 def test_reconectar_no_borra_nada():
@@ -484,3 +484,37 @@ def test_planes_aleatorios_se_guardan_y_recuperan_sin_diferencias():
     assert contar(con, "actividades") == sum(len(p.actividades) for p, _, _ in ultimo.values())
     assert contar(con, "sesiones") == sum(len(r.sesiones) for _, r, _ in ultimo.values())
     assert con.execute("SELECT COUNT(*) FROM sesiones WHERE fijada = 1").fetchone()[0] == sum(len(fj) for _, _, fj in ultimo.values())
+
+
+# --- Fase 2: estudiantes inactivos (StudyFlow_Persistencia.ipynb, paso 9) -------------------------
+def test_limpiar_inactivos():
+    """Se borra el que no vuelve en 7 días con todo lo suyo; el que volvió, el recién creado y las calificaciones se quedan."""
+    from studyflow.persistencia import (existe_estudiante, guardar_propuesta, guardar_retro, iniciar_propuesta, leer_propuesta,
+                                        limpiar_inactivos, registrar_visita)
+    from studyflow.retroalimentacion import armar_retro
+    from test_retroalimentacion import ejemplo as ejemplo_retro
+    con, (prop, p1, h1) = base(), ejemplo_retro()
+    dia1 = datetime(2026, 12, 1, 10, 0)
+    viejo, activo, nuevo = nuevo_estudiante(con), nuevo_estudiante(con), nuevo_estudiante(con)
+    con.execute("UPDATE estudiantes SET creado_en = ? WHERE id IN (?, ?)", (dia1.isoformat(), viejo, activo))
+    for e in (viejo, activo):
+        guardar_plan(con, e, p1, INICIO, h1)
+        iniciar_propuesta(con, e)
+        guardar_propuesta(con, e, prop)
+        registrar_visita(con, e, dia1)
+    guardar_retro(con, viejo, armar_retro(4, p1, h1, [], prop, 0, "abc", INICIO))
+    registrar_visita(con, activo, dia1 + timedelta(days=6))
+    assert limpiar_inactivos(con, dia1 + timedelta(days=7, minutes=1)) == 1
+    assert not existe_estudiante(con, viejo) and existe_estudiante(con, activo) and existe_estudiante(con, nuevo)
+    assert cargar_plan(con, viejo) is None and leer_propuesta(con, viejo) is None
+    assert contar(con, "planes") == 1 and contar(con, "ultima_visita") == 1 and contar(con, "retro") == 1
+
+
+def test_sin_visita_cuenta_la_creacion():
+    """Un estudiante creado antes de la tabla de visitas se mide por su fecha de creación."""
+    from studyflow.persistencia import existe_estudiante, limpiar_inactivos
+    con = base()
+    e = nuevo_estudiante(con)
+    con.execute("UPDATE estudiantes SET creado_en = ? WHERE id = ?", ("2026-11-01T08:00:00", e))
+    assert limpiar_inactivos(con, datetime(2026, 11, 8, 7, 59)) == 0
+    assert limpiar_inactivos(con, datetime(2026, 11, 8, 8, 1)) == 1 and not existe_estudiante(con, e)

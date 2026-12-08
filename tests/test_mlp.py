@@ -1,4 +1,4 @@
-"""Puente con el MLP: entradas y predicción con el modelo guardado en modelos/."""
+"""Puente con el MLP: entradas y predicción con los pesos guardados en modelos/ (NumPy), iguales a los de la red de Keras."""
 import json
 
 import pytest
@@ -50,9 +50,18 @@ def test_ventana_vacia_no_falla():
 
 @pytest.fixture(scope="module")
 def predictor():
-    pytest.importorskip("keras")
     from studyflow.mlp import PredictorMLP
     return PredictorMLP()
+
+
+def test_igual_que_keras(predictor):
+    """Los pesos en NumPy dan lo mismo que la red de Keras (solo donde está TensorFlow, es decir, en el entorno de entrenamiento)."""
+    keras = pytest.importorskip("keras")
+    import numpy as np
+    red = keras.models.load_model(CARPETA_MODELOS / "studyflow_mlp.keras")
+    x = np.random.default_rng(0).uniform(-1, 1, (200, 6)).astype("float32")
+    for k, n in zip(red.predict(x, verbose=0), predictor.salidas(x)):
+        assert np.allclose(k, n, atol=1e-5)
 
 
 def test_predicciones_validas(predictor):

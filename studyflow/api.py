@@ -5,7 +5,7 @@ import time as _reloj
 from collections import defaultdict, deque
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass, field
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 from dotenv import find_dotenv, load_dotenv
@@ -17,7 +17,7 @@ from studyflow.asignacion import Sesion
 from studyflow.interprete import MAX_CHARS, Llamar
 from studyflow.models import PlanEntrada
 from studyflow.ordenes import Predictor
-from studyflow.persistencia import conectar, existe_estudiante
+from studyflow.persistencia import DIAS_INACTIVO, conectar, existe_estudiante, limpiar_inactivos, registrar_visita
 from studyflow.servicio import Estado, Respuesta, Servicio
 
 load_dotenv(find_dotenv(usecwd=True))
@@ -33,6 +33,7 @@ class Config:
     peticiones_min: int = field(default_factory=lambda: int(os.environ.get("LIMITE_PETICIONES_MIN", 10)))
     estudiantes_ip_hora: int = field(default_factory=lambda: int(os.environ.get("LIMITE_ESTUDIANTES_IP_HORA", 20)))
     llm_dia: int = field(default_factory=lambda: int(os.environ.get("LIMITE_LLM_DIA", 500)))
+    dias_inactivo: int = field(default_factory=lambda: int(os.environ.get("STUDYFLOW_DIAS_INACTIVO", DIAS_INACTIVO)))
 
 
 # --- Cuerpos de las peticiones --------------------------------------------------------------------
@@ -128,18 +129,26 @@ def crear_app(config: Config | None = None, mlp: Predictor | None = None, llamar
     por_estudiante = Limitador(config.peticiones_min, 60)
     por_ip = Limitador(config.estudiantes_ip_hora, 3600)
     candados, candado_global = defaultdict(threading.Lock), threading.Lock()
+    limpieza = {"ultima": None}                              # los inactivos se borran al arrancar y luego a lo más una vez por hora
+
+    def limpiar(con) -> None:
+        if limpieza["ultima"] is None or ahora() - limpieza["ultima"] >= timedelta(hours=1):
+            limpieza["ultima"] = ahora()
+            limpiar_inactivos(con, ahora(), config.dias_inactivo)
 
     @asynccontextmanager
     async def ciclo(app: FastAPI):
         if dependencias["mlp"] is None:
             from studyflow.mlp import PredictorMLP
-            dependencias["mlp"] = PredictorMLP()        # TensorFlow tarda en cargar: una sola vez al arrancar
+            dependencias["mlp"] = PredictorMLP()        # los pesos se cargan una sola vez al arrancar
         base = llamar
         if base is None:
             from studyflow.llm import llamar_llm
             base = llamar_llm
         dependencias["llamar"] = TopeLLM(base, config.llm_dia, lambda: ahora().date())
-        conectar(config.ruta_db).close()                 # crea las tablas si faltan
+        con = conectar(config.ruta_db)                   # crea las tablas si faltan
+        limpiar(con)
+        con.close()
         yield
 
     app = FastAPI(title="StudyFlow AI", version="1.0", lifespan=ciclo)
@@ -150,8 +159,11 @@ def crear_app(config: Config | None = None, mlp: Predictor | None = None, llamar
         """Abre la conexión de esta petición, revisa el identificador y el límite, y no deja que dos cambios del mismo estudiante se crucen."""
         con = conectar(config.ruta_db)
         try:
+            limpiar(con)
             if estudiante_id is not None and not existe_estudiante(con, estudiante_id):
                 raise HTTPException(404, "Identificador de estudiante desconocido: pide uno nuevo con POST /estudiantes.")
+            if estudiante_id is not None:
+                registrar_visita(con, estudiante_id, ahora())
             if limitar and not por_estudiante.permitir(estudiante_id):
                 raise HTTPException(429, "Demasiadas peticiones seguidas. Espera un momento.")
             with candado_global:
@@ -171,7 +183,9 @@ def crear_app(config: Config | None = None, mlp: Predictor | None = None, llamar
             raise HTTPException(429, "Se crearon demasiados estudiantes desde esta conexión. Intenta más tarde.")
         con = conectar(config.ruta_db)
         try:
-            return NuevoEstudiante(estudiante_id=Servicio(con, None, None, ahora()).nuevo_estudiante())
+            e = Servicio(con, None, None, ahora()).nuevo_estudiante()
+            registrar_visita(con, e, ahora())            # su inactividad se mide con el mismo reloj (Bogotá) que las demás visitas
+            return NuevoEstudiante(estudiante_id=e)
         finally:
             con.close()
 

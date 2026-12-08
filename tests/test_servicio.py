@@ -7,7 +7,7 @@ from conftest import LLMGuion, PredictorFijo, act, dias, f, plan
 from studyflow.asignacion import Sesion
 from studyflow.models import PlanEntrada
 from studyflow.persistencia import conectar, leer_propuesta, tomar_orden_pendiente
-from studyflow.servicio import AVISO_REEMPLAZO, Servicio
+from studyflow.servicio import AVISO_REEMPLAZO, CIERRE, CREADO, Servicio
 
 AHORA = datetime(2026, 11, 2, 8, 0)      # lunes, antes de la primera franja
 HOY = AHORA.date()
@@ -49,13 +49,13 @@ BLOQUEO_LARGO = {"accion": "bloquear_dia", "fecha": fx(1), "fecha_fin": fx(4)}  
 
 
 # --- Crear el plan --------------------------------------------------------------------------------
-def test_crear_plan_guarda_y_redacta(con):
-    """El plan del formulario se crea, se guarda y el redactor lo cuenta (una sola llamada al LLM)."""
+def test_crear_plan_guarda_y_cierra_sin_llm(con):
+    """El plan del formulario se crea y se guarda; el horario no se narra (el estudiante ya lo ve): mensaje de cierre y ninguna llamada al LLM."""
     s, llm = servicio(con)
     e = s.nuevo_estudiante()
     r = s.crear_plan(e, plan_base(), reemplazar=False)
-    assert r.tipo == "aplicada" and r.texto_horario == "Tu horario quedó listo."
-    assert r.estado.plan == plan_base() and len(r.estado.horario.sesiones) > 0 and llm.llamadas == ["Redaccion"]
+    assert r.tipo == "aplicada" and r.mensaje == CREADO and r.texto_horario == CIERRE
+    assert r.estado.plan == plan_base() and len(r.estado.horario.sesiones) > 0 and llm.llamadas == []
     assert s.estado(e) == r.estado
 
 
@@ -125,16 +125,16 @@ def test_calificar_sin_plan_y_primer_plan_con_decision(con):
 
 # --- Mensajes del chat ----------------------------------------------------------------------------
 def test_un_cambio_espera_confirmacion_y_luego_se_aplica(con):
-    """Bloquear un día pide confirmación sin cambiar nada; al confirmar se aplica y se redacta."""
+    """Bloquear un día pide confirmación sin cambiar nada; al confirmar se aplica con el mensaje de cierre (solo el intérprete llama al LLM)."""
     e, _ = con_plan(con)
     s, llm = servicio(con, {"accion": "bloquear_dia", "fecha": fx(1)})
     antes = s.estado(e)
     r = s.mensaje(e, "el martes no puedo")
     assert r.tipo == "confirmacion" and r.mensaje.endswith("¿Confirmas?") and r.estado == antes
     hecho = s.confirmar(e, aceptar=True)
-    assert hecho.tipo == "aplicada" and hecho.texto_horario
+    assert hecho.tipo == "aplicada" and hecho.texto_horario == CIERRE
     assert not any(x.dia == HOY + timedelta(days=1) for x in hecho.estado.horario.sesiones)
-    assert llm.llamadas == ["OrdenLLM", "Redaccion"]
+    assert llm.llamadas == ["OrdenLLM"]
 
 
 def test_no_confirmar_descarta_la_orden(con):
