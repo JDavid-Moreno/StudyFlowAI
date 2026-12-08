@@ -78,6 +78,6 @@ test('descargar PDF: abre la impresión con todas las semanas y nada más de la 
   await expect(page.locator('#root')).toBeHidden();
   const semanas = await page.locator('.imp-semana').count();
   expect(semanas).toBeGreaterThan(1);                                            // el ejemplo dura dos semanas: salen todas
-  expect(await page.locator('.imp-sesion').count()).toBeGreaterThan(0);
-  await expect(page.locator('.imprimible')).toContainText('Mi horario de estudio');
+  expect(await page.locator('.imprimible .sesion').count()).toBeGreaterThan(0);
+  await expect(page.locator('.imprimible')).toContainText('Tu horario de estudio');
 });

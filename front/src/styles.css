@@ -361,32 +361,44 @@ button.estrella:focus-visible{outline:2px solid var(--azul)}
 body:has(.privacidad){padding-bottom:110px}
 @media (max-width:760px){.privacidad-cuerpo{flex-direction:column;align-items:stretch}}
 
-/* Horario para imprimir o guardar como PDF (HorarioImprimible): oculto en pantalla, lo único visible al imprimir */
+/* Horario para guardar como PDF (HorarioImprimible): el diseño de la página, oculto en pantalla y lo único visible al imprimir */
 .imprimible{display:none}
 @media print{
-  @page{size:A4 landscape;margin:10mm}
-  :root,:root[data-tema="oscuro"]{--celeste:#D6F3FF;--crema:#FFFFE1;--durazno:#FFECE1;color-scheme:light}
+  @page{size:A4 portrait;margin:0}      /* sin márgenes, el navegador no agrega fecha, título ni dirección; el margen lo da .imp-pagina */
+  :root,:root[data-tema="oscuro"]{
+    --celeste:#D6F3FF;--crema:#FFFFE1;--durazno:#FFECE1;--texto:#1E2240;--texto-suave:#5B6080;--borde:#E3E6F2;--blanco:#FFFFFF;--fondo:#FBFCFF;
+    --superficie:#FFFFFF;--fondo-col:#F1F3FB;--disp:#FFFFFF;--borde-crema:#EEE7A6;--borde-durazno:#FFCDB8;--rojo-texto:#C2552F;color-scheme:light}
   html,body{background:#fff!important;padding:0!important}
   #root{display:none!important}
-  .imprimible{display:block;color:#1E2240;font-family:'Inter',Arial,sans-serif;font-size:10.5px;-webkit-print-color-adjust:exact;print-color-adjust:exact}
-  .imp-cab{display:flex;justify-content:space-between;align-items:flex-end;border-bottom:2px solid #495DFF;padding-bottom:6px;margin-bottom:10px}
-  .imp-cab h1{font-size:20px;margin:0}
-  .imp-cab p{margin:2px 0 0;color:#5B6080}
-  .imp-marca{font-weight:700;color:#495DFF!important}
-  .imp-actividades{width:100%;border-collapse:collapse;margin-bottom:6px}
-  .imp-actividades th,.imp-actividades td{border:1px solid #E3E6F2;padding:4px 6px;text-align:left}
-  .imp-actividades th{background:#F1F3FB;font-weight:700}
-  .imp-punto{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:6px;border:1px solid rgba(30,34,64,.3);vertical-align:middle}
-  .imp-faltan{color:#C2552F;font-weight:600;margin:4px 0 0}
-  .imp-semana{break-inside:avoid;page-break-inside:avoid;margin-top:12px}
-  .imp-semana h2{font-size:13px;margin:0 0 5px}
-  .imp-dias{display:grid;grid-template-columns:repeat(7,1fr);gap:4px}
-  .imp-dia{border:1px solid #E3E6F2;border-radius:6px;padding:4px;min-height:60px}
-  .imp-dia.fuera{background:#F7F8FC;color:#A3A8C3}
-  .imp-dia-cab{font-size:10px;color:#5B6080;margin-bottom:3px}
-  .imp-dia-cab b{color:#1E2240;font-size:12px}
-  .imp-sesion{border-left:4px solid;padding:2px 4px;margin-bottom:3px;background:#FBFCFF;line-height:1.25}
-  .imp-sesion span{display:block;font-weight:700;font-size:9.5px}
-  .imp-entrega{font-weight:700;color:#C2552F;margin-bottom:3px}
-  .imp-vacio{color:#A3A8C3;font-style:italic}
+  .imprimible{display:block;color:var(--texto);-webkit-print-color-adjust:exact;print-color-adjust:exact}
+  .imp-pagina{padding:12mm 12mm 0}
+  .imp-pagina-semana{break-before:page;page-break-before:always}
+  .imprimible .resumen{grid-template-columns:repeat(4,1fr)}
+  .imp-barra{display:flex;justify-content:space-between;align-items:center;padding-bottom:10px;border-bottom:1px solid var(--borde)}
+  .imp-barra small{font-size:12px;color:var(--texto-suave)}
+  .imp-hero{background:var(--celeste);border-radius:16px;padding:22px 24px;margin:16px 0}
+  .imp-hero h1{font-size:28px;font-weight:800;letter-spacing:-.5px}
+  .imp-hero h1 em{font-style:normal;color:var(--azul)}
+  .imp-hero p{margin-top:6px;color:var(--texto-suave);font-size:14px}
+  .imprimible .resumen{margin-bottom:22px}
+  .imprimible .kpi b{font-size:20px}
+  .imp-actividades{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+  .imp-actividad{margin:0;padding:14px 16px;break-inside:avoid}
+  .imp-actividad h3{font-size:15px;display:flex;align-items:center;gap:8px;margin-bottom:8px}
+  .imp-actividad dl{display:grid;grid-template-columns:1fr 1fr;gap:6px 12px;margin:0}
+  .imp-actividad dt{font-size:11px;font-weight:600;color:var(--texto-suave)}
+  .imp-actividad dd{margin:0;font-size:13px}
+  .imprimible .no-asignadas{margin-top:14px}
+  .imp-semana{break-inside:avoid;padding:16px;box-shadow:none}
+  .imp-semana .semana-cab small{font-size:12px;color:var(--texto-suave)}
+  .imprimible .cal-fila{grid-template-columns:40px repeat(7,minmax(0,1fr));gap:4px}
+  .imprimible .cab-dia .cab b{font-size:16px}
+  .imprimible .entrega{font-size:10px;padding:3px}
+  .imp-linea{position:absolute;left:0;right:0;height:1px;background:var(--borde)}
+  .imp-corte{position:absolute;left:0;right:0;background:repeating-linear-gradient(135deg,var(--fondo-col) 0 6px,var(--borde) 6px 7px);z-index:1}
+  .imprimible .sesion{cursor:default;padding:4px 6px;font-size:10.5px;border-radius:8px}
+  .imprimible .sesion b{font-size:11px}
+  .imprimible .sesion.corta{padding:2px 5px}
+  .imprimible .sesion.corta b{-webkit-line-clamp:1;font-size:10.5px}
+  .imprimible .sesion.corta span{font-size:9.5px}
 }

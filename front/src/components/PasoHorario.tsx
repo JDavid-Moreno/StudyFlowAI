@@ -381,7 +381,7 @@ export function PasoHorario(p: Props) {
 
         <Calificacion calificacion={p.estado.calificacion ?? null} onCalificar={p.onCalificar} onModificar={p.onAbrirChat} />
       </div>
-      <HorarioImprimible estado={estado} hoy={hoy} />
+      <HorarioImprimible estado={estado} />
 
       {pop && (
         <MenuSesion
