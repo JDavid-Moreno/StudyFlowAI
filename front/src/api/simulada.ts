@@ -25,6 +25,9 @@ let decision: (DecisionVista & { propuesta: Propuesta; esperaApertura: boolean }
 let pendiente: { propuesta: Propuesta; texto: string } | null = null;
 let marcas: number[] = [];
 let calificacion: number | null = null;
+/** Sesiones confirmadas como hechas, por actividad|día|inicio. */
+let hechas = new Set<string>();
+const claveH = (s: Sesion) => `${s.actividad}|${s.dia}|${s.inicio}`;
 
 const espera = (ms = 700) => new Promise((r) => setTimeout(r, ms + Math.random() * 300));
 const ctx = (p = plan!, b = bloques): Contexto => ({ plan: p, bloques: b, hoy: hoyISO(), ahora: ahoraMin() });
@@ -60,6 +63,7 @@ function estado(): Estado {
     fijadas: bloques.filter((b) => b.fijado).map(({ actividad, dia, inicio, fin }) => ({ actividad, dia, inicio, fin })),
     decision: decision ? { opciones: decision.opciones, faltan_horas: decision.faltan_horas, fecha_critica: decision.fecha_critica } : null,
     calificacion,
+    hechas: bloques.filter((b) => hechas.has(claveH(b))).map(({ actividad, dia, inicio, fin }) => ({ actividad, dia, inicio, fin })),
   };
 }
 
@@ -179,6 +183,7 @@ export const apiSimulada: ClienteApi = {
     decision = null;
     pendiente = null;
     calificacion = null;
+    hechas = new Set();
     const top = [...p.actividades].sort((a, b) => PESO[a.prioridad] - PESO[b.prioridad] || a.fecha_limite.localeCompare(b.fecha_limite))[0];
     const avisos = pr.faltan.map((f) => `"${f.actividad}": no cupieron ${f.min / 60} h antes de su entrega.`);
     return resp(
@@ -338,7 +343,18 @@ export const apiSimulada: ClienteApi = {
     decision = null;
     pendiente = null;
     calificacion = null;
+    hechas = new Set();
     return resp('eliminado', ELIMINADO);
+  },
+
+  async marcarHecha(s: Sesion, hecha: boolean) {
+    limitar();
+    await espera(300);
+    if (!bloques.some((b) => claveH(b) === claveH(s))) return resp('rechazada', 'Esa sesión no está en tu horario.');
+    if (!yaEmpezo(s, hoyISO(), ahoraMin())) return resp('rechazada', 'Solo puedes marcar como hecha una sesión que ya empezó.');
+    if (hecha) hechas.add(claveH(s));
+    else hechas.delete(claveH(s));
+    return resp('marcada', hecha ? `¡Bien! Marqué la sesión de ${s.actividad} como hecha.` : `Listo, la sesión de ${s.actividad} ya no está marcada como hecha.`);
   },
 
   async calificar(estrellas) {
@@ -355,6 +371,7 @@ export const apiSimulada: ClienteApi = {
     // Igual que la API: solo una sesión del horario que ya empezó.
     const b = bloques.find((x) => x.actividad === s.actividad && x.dia === s.dia && toMin(s.inicio) >= toMin(x.inicio) && toMin(s.fin) <= toMin(x.fin));
     if (!b || !yaEmpezo(s, hoyISO(), ahoraMin())) return resp('rechazada', 'Solo puedes marcar como no hecha una sesión de tu horario que ya pasó.');
+    hechas.delete(claveH(s));
     const d = toMin(s.fin) - toMin(s.inicio);
     const resto0 = [
       { ...b, fin: s.inicio },

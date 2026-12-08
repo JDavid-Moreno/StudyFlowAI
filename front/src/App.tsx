@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import logo from './assets/logo.png';
-import { api, ErrorApi } from './api';
+import { api, ErrorApi, idGuardado, modoSimulado, usarId } from './api';
+import { tomarIdDeUrl } from './utils/enlace';
 import type { Bloque, DecisionVista, Estado, Opcion, Respuesta } from './api';
 import { ahoraMin, etiquetaL, fmtH, hm, hoyISO, toMin } from './utils/fechas';
 import { type Formulario, aPlanEntrada, formularioEjemplo, formularioEjemploMargen, formularioEjemploUrgente, formularioVacio, planAFormulario, validarFormulario } from './utils/formulario';
-import { yaEmpezo } from './utils/horario';
+import { esHecha, sesionesDe, yaEmpezo } from './utils/horario';
 import { borrarPendiente, guardarPendiente, leerPendiente } from './utils/pendiente';
 import { type DatosModal, Modal, Toasts, useToasts } from './components/Avisos';
 import { PasoDisponibilidad } from './components/PasoDisponibilidad';
@@ -81,6 +82,29 @@ export default function App() {
   // Al abrir la página: estado guardado, decisión pendiente y confirmación pendiente.
   useEffect(() => {
     let vivo = true;
+    // Enlace de "Seguir en otro dispositivo" (?id=...): se adopta ese identificador; si este navegador ya tenía otro, se pregunta.
+    const idUrl = modoSimulado ? null : tomarIdDeUrl();
+    if (idUrl === '') toast('El enlace que abriste no es válido. Pídelo de nuevo en el dispositivo donde creaste tu horario.', 'warn');
+    else if (idUrl) {
+      const actual = idGuardado();
+      if (!actual || actual === idUrl) usarId(idUrl);
+      else
+        setModal({
+          titulo: '¿Abrir el horario del enlace?',
+          contenido: (
+            <p>
+              Este navegador ya tiene otro horario. Si abres el del enlace, aquí verás ese y dejarás de ver el actual (no se borra de inmediato,
+              pero solo podrás volver a él con su propio enlace).
+            </p>
+          ),
+          ok: 'Abrir el del enlace',
+          cancelar: 'Quedarme con el actual',
+          onOk: () => {
+            usarId(idUrl);
+            location.reload();
+          },
+        });
+    }
     api
       .estado()
       .then((e) => {
@@ -258,6 +282,20 @@ export default function App() {
       }
     });
 
+  /** Botones ✓ y ↺: confirma (o desmarca) las sesiones empezadas del bloque, una a la vez. No cambia el horario. */
+  const marcarHecha = (b: Bloque, hecha: boolean) =>
+    unaVez(async () => {
+      if (!estado) return;
+      const sesiones = sesionesDe(estado, b).filter((s) => yaEmpezo(s, hoy, ahoraMin()) && esHecha(estado, s) !== hecha);
+      if (!sesiones.length) return toast('Solo puedes marcar como hecha una sesión que ya empezó.', 'warn');
+      for (const s of sesiones) {
+        const r = await api.marcarHecha(s, hecha);
+        setEstado(r.estado);
+        if (r.tipo !== 'marcada') return toast(r.mensaje, 'err');
+      }
+      toast(hecha ? `¡Bien! ${b.actividad} queda como hecha.` : `${b.actividad} ya no está marcada como hecha.`, 'ok');
+    });
+
   /** Borra el plan en el servidor y deja la pantalla como la primera vez: formulario vacío y sin horario. */
   /** Botón ya quedó: guarda las estrellas (POST /retroalimentacion). Devuelve si se guardaron. */
   const calificar = async (estrellas: number) => {
@@ -343,6 +381,7 @@ export default function App() {
             onMover={mover}
             onIntercambiar={intercambiar}
             onNoHecha={noHecha}
+            onMarcarHecha={marcarHecha}
             onEliminar={eliminar}
             onCalificar={calificar}
           />

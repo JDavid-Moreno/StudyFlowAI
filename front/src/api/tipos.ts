@@ -73,6 +73,8 @@ export interface Estado {
   decision: DecisionVista | null;
   /** Estrellas que el estudiante le dio a este plan; null si todavía no lo califica. */
   calificacion: number | null;
+  /** Sesiones del horario que el estudiante confirmó como hechas. */
+  hechas: Sesion[];
 }
 
 export type TipoRespuesta =
@@ -89,7 +91,8 @@ export type TipoRespuesta =
   | 'fuera_de_alcance'
   | 'sin_pendiente'
   | 'eliminado'
-  | 'calificada';
+  | 'calificada'
+  | 'marcada';
 
 export interface Respuesta {
   tipo: TipoRespuesta;
@@ -124,6 +127,8 @@ export interface ClienteApi {
   mover(cuerpo: MoverCuerpo): Promise<Respuesta>;
   intercambiar(a: Lugar, b: Lugar): Promise<Respuesta>;
   noHecha(sesion: Sesion): Promise<Respuesta>;
+  /** Confirma (o con hecha=false desmarca) una sesión que ya empezó. No cambia el horario. */
+  marcarHecha(sesion: Sesion, hecha: boolean): Promise<Respuesta>;
   /** Borra el plan, el horario y lo pendiente; el identificador se conserva. */
   eliminarPlan(): Promise<Respuesta>;
   /** Califica el plan vigente con 1 a 5 estrellas; una por plan (si ya había una, se reemplaza). */

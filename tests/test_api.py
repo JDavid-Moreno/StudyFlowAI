@@ -46,7 +46,7 @@ def test_identificador_desconocido_o_ausente(tmp_path):
         assert c.get("/estado", headers={"X-Estudiante-Id": "no-existe"}).status_code == 404
         assert c.get("/estado").status_code == 422
         h = nuevo(c)
-        assert c.get("/estado", headers=h).json() == {"plan": None, "horario": None, "bloques": [], "fijadas": [], "decision": None, "calificacion": None}
+        assert c.get("/estado", headers=h).json() == {"plan": None, "horario": None, "bloques": [], "fijadas": [], "decision": None, "calificacion": None, "hechas": []}
 
 
 def test_flujo_completo_por_http(tmp_path):
@@ -100,7 +100,7 @@ def test_retroalimentacion_por_http(tmp_path):
 
 
 def test_mover_y_no_hecha_por_http(tmp_path):
-    """Mover desde el calendario fija la sesión; una hora fuera de la rejilla de 30 min se rechaza (422)."""
+    """Mover desde el calendario fija la sesión; una hora fuera de la rejilla de 30 min se rechaza (422); una sesión futura no se marca hecha ni no hecha."""
     c, _ = cliente(tmp_path)
     with c:
         h = nuevo(c)
@@ -115,6 +115,9 @@ def test_mover_y_no_hecha_por_http(tmp_path):
         assert cambio.status_code == 200 and cambio.json()["tipo"] in ("aplicada", "rechazada") and cambio.json()["mensaje"]
         futura = {"actividad": "Taller", "dia": f(4, HOY), "inicio": "18:00:00", "fin": "19:00:00"}
         assert c.post("/sesiones/no-hecha", json=futura, headers=h).json()["tipo"] == "rechazada"     # todavía no ha pasado
+        marca = c.post("/sesiones/hecha", json={**futura, "hecha": True}, headers=h).json()
+        assert marca["tipo"] == "rechazada" and marca["estado"]["hechas"] == []                     # tampoco se marca como hecha
+        assert c.post("/sesiones/hecha", json={"actividad": "Taller"}, headers=h).status_code == 422
 
 
 def test_mensaje_vacio_o_largo_se_rechaza_sin_llamar_al_llm(tmp_path):

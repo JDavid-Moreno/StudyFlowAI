@@ -244,6 +244,32 @@ def test_no_hecha_devuelve_las_horas(con):
     assert noche.no_hecha(e, Sesion(actividad="Taller", dia=HOY, inicio=time(6), fin=time(7))).tipo == "rechazada"
 
 
+def test_marcar_hecha_solo_sesiones_que_ya_empezaron(con):
+    """Se confirma una sesión que ya empezó (sin tocar el horario) y se puede desmarcar; una futura o ajena se rechaza; un plan nuevo empieza sin marcas."""
+    e, s = con_plan(con)
+    primera = s.estado(e).horario.sesiones[0]
+    assert s.marcar_hecha(e, primera).tipo == "rechazada"                           # todavía no empieza
+    noche, llm = servicio(con, ahora=datetime.combine(primera.dia, primera.fin))
+    antes = noche.estado(e).horario
+    r = noche.marcar_hecha(e, primera)
+    assert r.tipo == "marcada" and r.estado.hechas == [primera] and r.estado.horario == antes and llm.llamadas == []
+    otra = Sesion(actividad="Taller", dia=HOY, inicio=time(6), fin=time(7))
+    assert noche.marcar_hecha(e, otra).tipo == "rechazada"
+    assert noche.marcar_hecha(e, primera, hecha=False).estado.hechas == []
+    noche.marcar_hecha(e, primera)
+    assert noche.crear_plan(e, plan_base(), reemplazar=True).estado.hechas == []
+
+
+def test_no_hecha_quita_la_marca(con):
+    """Si una sesión marcada se declara no hecha, sale del horario y de las hechas."""
+    e, s = con_plan(con)
+    primera = s.estado(e).horario.sesiones[0]
+    noche, _ = servicio(con, ahora=datetime.combine(HOY, time(22)))
+    noche.marcar_hecha(e, primera)
+    r = noche.no_hecha(e, primera)
+    assert r.tipo == "aplicada" and r.estado.hechas == []
+
+
 def test_eliminar_plan_deja_el_estado_vacio(con):
     """Eliminar el horario borra el plan y lo pendiente, sin llamar al LLM; el estudiante puede crear uno nuevo."""
     e, s = con_plan(con)

@@ -1,4 +1,4 @@
-"""Persistencia con SQLite (esquema, plan y horario, orden y decisión pendientes, retroalimentación, inactivos). Ver StudyFlow_Persistencia.ipynb."""
+"""Persistencia con SQLite (esquema, plan y horario, orden y decisión pendientes, retroalimentación, inactivos, sesiones hechas). Ver StudyFlow_Persistencia.ipynb."""
 import sqlite3
 import uuid
 from datetime import date, datetime, timedelta
@@ -81,6 +81,15 @@ CREATE TABLE IF NOT EXISTS decision_pendiente (
 CREATE TABLE IF NOT EXISTS ultima_visita (
     estudiante_id TEXT PRIMARY KEY REFERENCES estudiantes(id) ON DELETE CASCADE,
     visto_en      TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS sesiones_hechas (
+    estudiante_id TEXT NOT NULL REFERENCES estudiantes(id) ON DELETE CASCADE,
+    dia           TEXT NOT NULL,
+    inicio        TEXT NOT NULL,
+    fin           TEXT NOT NULL,
+    actividad     TEXT NOT NULL,
+    PRIMARY KEY (estudiante_id, dia, inicio)
 );
 
 CREATE TABLE IF NOT EXISTS propuesta (
@@ -237,6 +246,7 @@ def eliminar_plan(con: sqlite3.Connection, estudiante_id: str) -> None:
         con.execute("DELETE FROM decision_pendiente WHERE estudiante_id = ?", (estudiante_id,))
         con.execute("DELETE FROM orden_pendiente WHERE estudiante_id = ?", (estudiante_id,))
         con.execute("DELETE FROM propuesta WHERE estudiante_id = ?", (estudiante_id,))
+        con.execute("DELETE FROM sesiones_hechas WHERE estudiante_id = ?", (estudiante_id,))
 
 
 def guardar_orden_pendiente(con: sqlite3.Connection, estudiante_id: str, orden: Orden) -> None:
@@ -364,3 +374,28 @@ def limpiar_inactivos(con: sqlite3.Connection, ahora: datetime | None = None, di
         cur = con.execute("""DELETE FROM estudiantes WHERE COALESCE(
                                  (SELECT visto_en FROM ultima_visita v WHERE v.estudiante_id = estudiantes.id), creado_en) < ?""", (limite,))
     return cur.rowcount
+
+
+# --- Sesiones hechas (paso 10) --------------------------------------------------------------------
+
+def marcar_hecha(con: sqlite3.Connection, estudiante_id: str, sesion: Sesion, hecha: bool = True) -> None:
+    """Confirma que el estudiante hizo la sesión o, con `hecha=False`, quita la confirmación."""
+    with con:
+        con.execute("DELETE FROM sesiones_hechas WHERE estudiante_id = ? AND dia = ? AND inicio = ?",
+                    (estudiante_id, sesion.dia.isoformat(), sesion.inicio.isoformat()))
+        if hecha:
+            con.execute("INSERT INTO sesiones_hechas VALUES (?, ?, ?, ?, ?)",
+                        (estudiante_id, sesion.dia.isoformat(), sesion.inicio.isoformat(), sesion.fin.isoformat(), sesion.actividad))
+
+
+def leer_hechas(con: sqlite3.Connection, estudiante_id: str, sesiones: list[Sesion]) -> list[Sesion]:
+    """Las sesiones confirmadas que siguen en el horario (en el orden del horario)."""
+    filas = {(f["dia"], f["inicio"], f["actividad"]) for f in con.execute(
+        "SELECT dia, inicio, actividad FROM sesiones_hechas WHERE estudiante_id = ?", (estudiante_id,))}
+    return [s for s in sesiones if (s.dia.isoformat(), s.inicio.isoformat(), s.actividad) in filas]
+
+
+def borrar_hechas(con: sqlite3.Connection, estudiante_id: str) -> None:
+    """Un plan nuevo empieza sin sesiones hechas."""
+    with con:
+        con.execute("DELETE FROM sesiones_hechas WHERE estudiante_id = ?", (estudiante_id,))

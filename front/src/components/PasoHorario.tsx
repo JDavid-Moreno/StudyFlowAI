@@ -4,9 +4,13 @@ import type { Bloque, Estado } from '../api/tipos';
 import { DIAS, ahoraMin, diaCorto, etiqueta, etiquetaL, fecha, fmtH, hm, rotuloRango, sumaDias, toMin, toStr } from '../utils/fechas';
 
 import {
-  COLORES, type Contexto, claveBloque, duracion, indiceColor, opcionesDia, opcionesHora, razonDia, razonIntercambio, semanasPlan, yaEmpezo,
+  COLORES, type Contexto, bloqueHecho, claveBloque, duracion, indiceColor, opcionesDia, opcionesHora, razonDia, razonIntercambio, semanasPlan, yaEmpezo,
 } from '../utils/horario';
 import type { DatosModal } from './Avisos';
+import { Avance } from './Avance';
+import { EnlaceDispositivo } from './OtroDispositivo';
+import { idGuardado, modoSimulado } from '../api';
+import { enlaceDe } from '../utils/enlace';
 import { Calificacion } from './Calificacion';
 import { HorarioImprimible } from './HorarioImprimible';
 import { descargarIcs } from '../utils/ics';
@@ -22,6 +26,7 @@ interface Props {
   onMover: (b: Bloque, dia: string, horaInicio: string | null) => void;
   onIntercambiar: (a: Bloque, b: Bloque) => void;
   onNoHecha: (b: Bloque) => void;
+  onMarcarHecha: (b: Bloque, hecha: boolean) => void;
   onEliminar: () => void;
   onCalificar: (estrellas: number) => Promise<boolean>;
 }
@@ -162,6 +167,13 @@ export function PasoHorario(p: Props) {
     });
   };
 
+  /** Muestra el enlace con el identificador para abrir el mismo horario en otro dispositivo. */
+  const otroDispositivo = () => {
+    const id = idGuardado();
+    if (!id) return p.toast('Todavía no hay un horario para compartir.', 'warn');
+    p.confirmar({ titulo: 'Sigue tu horario en otro dispositivo', contenido: <EnlaceDispositivo enlace={enlaceDe(id)} />, ok: 'Listo', soloOk: true });
+  };
+
   const moverADia = (b: Bloque, dia: string) => {
     if (dia === b.dia) return p.toast('Ya está en ese día. Suéltala en la columna del día, a la hora que quieras.', 'warn');
     const r = razonDia(ctx, b, dia);
@@ -223,6 +235,7 @@ export function PasoHorario(p: Props) {
   const clicSesion = (e: ReactMouseEvent<HTMLDivElement>, b: Bloque) => {
     const op = (e.target as HTMLElement).dataset.op;
     if (op === 'no') return pedirNoHecha(b);
+    if (op === 'hecha' || op === 'deshacer') return p.onMarcarHecha(b, op === 'hecha');
     if (swap) {
       const a = swap;
       setSwap(null);
@@ -352,17 +365,19 @@ export function PasoHorario(p: Props) {
                         const k = claveBloque(b);
                         const zs = zona?.sesion === k ? (zona.ok ? 'sw-ok' : 'sw-mal') : '';
                         const dur = duracion(b);
+                        const empezo = yaEmpezo(b, hoy, ctx.ahora);
+                        const hecho = empezo && bloqueHecho(estado, b, hoy, ctx.ahora);
                         return (
                           <div
                             key={k}
                             data-clave={k}
-                            className={`sesion s-${indiceColor(plan, b.actividad)} ${dur < 60 ? 'corta' : ''} ${dur < 90 ? 'sm' : ''} ${b.fijado ? 'fijada' : ''} ${swap && claveBloque(swap) === k ? 'swapsel' : ''} ${arrastrando && claveBloque(arrastrando) === k ? 'arrastrando' : ''} ${zs}`}
+                            className={`sesion s-${indiceColor(plan, b.actividad)} ${dur < 60 ? 'corta' : ''} ${dur < 90 ? 'sm' : ''} ${b.fijado ? 'fijada' : ''} ${hecho ? 'hecha' : ''} ${swap && claveBloque(swap) === k ? 'swapsel' : ''} ${arrastrando && claveBloque(arrastrando) === k ? 'arrastrando' : ''} ${zs}`}
                             style={{ top: y(toMin(b.inicio)) + 1, height: (dur / 60) * PX_HORA - 2 }}
                             draggable
                             tabIndex={0}
                             role="button"
                             title={`${b.actividad} · ${hm(b.inicio)}–${hm(b.fin)}`}
-                            aria-label={`${b.actividad} ${hm(b.inicio)} a ${hm(b.fin)}`}
+                            aria-label={`${b.actividad} ${hm(b.inicio)} a ${hm(b.fin)}${hecho ? ', hecha' : ''}`}
                             onDragStart={(e) => { setPop(null); setArrastrando(b); agarre.current = e.clientY - e.currentTarget.getBoundingClientRect().top; e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', k); }}
                             onDragEnd={() => { setArrastrando(null); setZona(null); }}
                             onClick={(e) => clicSesion(e, b)}
@@ -372,7 +387,16 @@ export function PasoHorario(p: Props) {
                             <span>{hm(b.inicio)}–{hm(b.fin)}</span>
                             <div className="marcar">
                               <i data-op="mas" title="Más opciones: mover a otra hora, intercambiar">⋯</i>
-                              {yaEmpezo(b, hoy, ctx.ahora) && <i data-op="no" title="No la hice">✕ No</i>}
+                              {hecho ? (
+                                <i data-op="deshacer" title="La marcaste como hecha. Clic para desmarcarla">↺</i>
+                              ) : (
+                                empezo && (
+                                  <>
+                                    <i data-op="hecha" title="La hice">✓ Sí</i>
+                                    <i data-op="no" title="No la hice">✕ No</i>
+                                  </>
+                                )
+                              )}
                             </div>
                           </div>
                         );
@@ -398,9 +422,12 @@ export function PasoHorario(p: Props) {
           <div className="acciones">
             <button className="btn btn-sec" onClick={calendario}>Agregar a mi calendario</button>
             <button className="btn btn-sec" onClick={descargar}>Descargar PDF</button>
+            {!modoSimulado && <button className="btn btn-sec" onClick={otroDispositivo}>Seguir en otro dispositivo</button>}
             <button className="btn btn-principal" onClick={pedirEliminar}>Eliminar horario</button>
           </div>
         </div>
+
+        <Avance estado={estado} hoy={hoy} ahora={ctx.ahora} />
 
         <Calificacion calificacion={p.estado.calificacion ?? null} onCalificar={p.onCalificar} onModificar={p.onAbrirChat} />
       </div>
@@ -416,6 +443,8 @@ export function PasoHorario(p: Props) {
           onMover={(dia, ini) => { setPop(null); pedirMover(pop.b, dia, ini); }}
           onIntercambiar={() => { setSwap(pop.b); setPop(null); p.toast('Ahora elige la otra sesión.'); }}
           onNoHecha={() => { setPop(null); pedirNoHecha(pop.b); }}
+          hecho={bloqueHecho(estado, pop.b, hoy, ctx.ahora)}
+          onMarcarHecha={(h) => { setPop(null); p.onMarcarHecha(pop.b, h); }}
         />
       )}
     </section>
@@ -431,9 +460,11 @@ interface PropsMenu {
   onMover: (dia: string, ini: number) => void;
   onIntercambiar: () => void;
   onNoHecha: () => void;
+  hecho: boolean;
+  onMarcarHecha: (hecha: boolean) => void;
 }
 
-function MenuSesion({ ctx, b, x, y, cerrar, onMover, onIntercambiar, onNoHecha }: PropsMenu) {
+function MenuSesion({ ctx, b, x, y, cerrar, onMover, onIntercambiar, onNoHecha, hecho, onMarcarHecha }: PropsMenu) {
   const [moviendo, setMoviendo] = useState(false);
   const dias = useMemo(() => opcionesDia(ctx, b), [ctx, b]);
   const [dia, setDia] = useState(dias[0] ?? '');
@@ -468,7 +499,16 @@ function MenuSesion({ ctx, b, x, y, cerrar, onMover, onIntercambiar, onNoHecha }
               <p style={{ padding: '4px 2px' }}>No hay ningún hueco libre antes de la entrega.</p>
             ))}
           <button onClick={onIntercambiar}>Intercambiar con otra sesión</button>
-          {yaEmpezo(b, ctx.hoy, ctx.ahora) && <button onClick={onNoHecha}>No la hice</button>}
+          {hecho ? (
+            <button onClick={() => onMarcarHecha(false)}>Desmarcar como hecha</button>
+          ) : (
+            yaEmpezo(b, ctx.hoy, ctx.ahora) && (
+              <>
+                <button onClick={() => onMarcarHecha(true)}>✓ La hice</button>
+                <button onClick={onNoHecha}>No la hice</button>
+              </>
+            )
+          )}
         </div>
       </div>
     </>

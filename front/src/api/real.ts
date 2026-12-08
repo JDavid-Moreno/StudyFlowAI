@@ -32,6 +32,13 @@ const olvidarId = () => {
 };
 let idEnMemoria: string | null = null;
 const idActual = () => idEnMemoria ?? (idEnMemoria = leerId());
+/** Identificador con el que trabaja este navegador (null si todavía no ha creado un plan). */
+export const idGuardado = (): string | null => idActual();
+/** Adopta el identificador de un enlace de "Seguir en otro dispositivo". */
+export function usarId(id: string) {
+  idEnMemoria = id;
+  guardarId(id);
+}
 
 // --- Formato de horas ---------------------------------------------------------------------------
 // La API devuelve "HH:MM:SS"; la interfaz trabaja con "HH:MM".
@@ -48,6 +55,7 @@ export function normalizarEstado(e: Estado): Estado {
     horario: e.horario && { ...e.horario, sesiones: e.horario.sesiones.map(normSesion) },
     bloques: e.bloques.map(normSesion),
     fijadas: e.fijadas.map(normSesion),
+    hechas: (e.hechas ?? []).map(normSesion),
   };
 }
 const normRespuesta = (r: Respuesta): Respuesta => ({ ...r, estado: normalizarEstado(r.estado) });
@@ -97,7 +105,7 @@ async function accion(ruta: string, cuerpo: unknown, metodo: 'POST' | 'DELETE' =
   return normRespuesta(await pedir<Respuesta>(metodo, ruta, cuerpo, id));
 }
 
-const VACIO: Estado = { plan: null, horario: null, bloques: [], fijadas: [], decision: null, calificacion: null };
+const VACIO: Estado = { plan: null, horario: null, bloques: [], fijadas: [], decision: null, calificacion: null, hechas: [] };
 
 export const apiReal: ClienteApi = {
   async estado() {
@@ -113,4 +121,5 @@ export const apiReal: ClienteApi = {
   eliminarPlan: () => accion('/plan', undefined, 'DELETE'),
   calificar: (estrellas: number) => accion('/retroalimentacion', { estrellas }),
   noHecha: (s: Sesion) => accion('/sesiones/no-hecha', { actividad: s.actividad, dia: s.dia, inicio: s.inicio, fin: s.fin }),
+  marcarHecha: (s: Sesion, hecha: boolean) => accion('/sesiones/hecha', { actividad: s.actividad, dia: s.dia, inicio: s.inicio, fin: s.fin, hecha }),
 };

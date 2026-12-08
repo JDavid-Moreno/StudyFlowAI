@@ -10,9 +10,10 @@ from studyflow.interprete import Llamar, Opcion, Orden, OrdenValida, contexto_de
 from studyflow.models import PlanEntrada
 from studyflow.ordenes import Decision, PlanVigente, Predictor, ResultadoOrden, _bloques, aplicar, crear_plan, marcar_no_hecha, \
     proponer_recorte, texto_recorte
-from studyflow.persistencia import (cargar_plan, contar_cambio, descartar_decision_pendiente, descartar_orden_pendiente, eliminar_plan,
-                                    guardar_decision_pendiente, guardar_orden_pendiente, guardar_plan, guardar_propuesta, guardar_retro,
-                                    iniciar_propuesta, leer_decision_pendiente, leer_propuesta, nuevo_estudiante, tomar_orden_pendiente)
+from studyflow.persistencia import (borrar_hechas, cargar_plan, contar_cambio, descartar_decision_pendiente, descartar_orden_pendiente,
+                                    eliminar_plan, guardar_decision_pendiente, guardar_orden_pendiente, guardar_plan, guardar_propuesta,
+                                    guardar_retro, iniciar_propuesta, leer_decision_pendiente, leer_hechas, leer_propuesta, marcar_hecha,
+                                    nuevo_estudiante, tomar_orden_pendiente)
 from studyflow.redactor import redactar
 from studyflow.retroalimentacion import armar_retro, propuesta
 
@@ -51,13 +52,14 @@ class Estado(BaseModel):
     fijadas: list[Sesion] = []
     decision: DecisionVista | None = None
     calificacion: int | None = None     # estrellas que el estudiante le dio a este plan, si ya lo calificó
+    hechas: list[Sesion] = []           # sesiones que el estudiante confirmó como hechas
 
 
 class Respuesta(BaseModel):
     """Respuesta de toda petición que puede cambiar algo."""
 
     tipo: Literal["confirmacion", "confirmar_reemplazo", "aplicada", "decision", "pregunta", "consulta", "cancelada", "descartada",
-                  "rechazada", "aclaracion", "fuera_de_alcance", "sin_pendiente", "eliminado", "calificada"]
+                  "rechazada", "aclaracion", "fuera_de_alcance", "sin_pendiente", "eliminado", "calificada", "marcada"]
     mensaje: str
     texto_horario: str | None = None    # consulta: el horario contado por el redactor (o su plantilla); al crear o cambiar, el mensaje de cierre
     avisos: list[str] = []
@@ -91,7 +93,7 @@ class Servicio:
                    for b in _bloques(g.horario.sesiones)]
         prop = leer_propuesta(self.con, e)
         return Estado(plan=g.plan, horario=g.horario, bloques=bloques, fijadas=g.fijadas, decision=vista,
-                      calificacion=prop.estrellas if prop else None)
+                      calificacion=prop.estrellas if prop else None, hechas=leer_hechas(self.con, e, g.horario.sesiones))
 
     # --- Peticiones --------------------------------------------------------------------------------
     def crear_plan(self, e: str, plan: PlanEntrada, reemplazar: bool) -> Respuesta:
@@ -102,6 +104,7 @@ class Servicio:
         if r.tipo != "rechazada":
             descartar_orden_pendiente(self.con, e)      # hablaba del plan anterior; la decisión la reemplaza _guardar
             iniciar_propuesta(self.con, e)              # plan nuevo: espera su propuesta y su calificación
+            borrar_hechas(self.con, e)
         if r.tipo == "aplicada":
             r.mensaje = CREADO
         return self._guardar(e, r)
@@ -155,7 +158,21 @@ class Servicio:
         vigente, d = self._cargar(e)
         if vigente is None:
             return Respuesta(tipo="rechazada", mensaje="Todavía no tienes un plan.", estado=self.estado(e))
-        return self._guardar(e, marcar_no_hecha(vigente, sesion, self.ahora, self.mlp, d))
+        r = marcar_no_hecha(vigente, sesion, self.ahora, self.mlp, d)
+        if r.tipo == "aplicada":
+            marcar_hecha(self.con, e, sesion, hecha=False)
+        return self._guardar(e, r)
+
+    def marcar_hecha(self, e: str, sesion: Sesion, hecha: bool = True) -> Respuesta:
+        """Botón hecha: confirma (o desmarca) una sesión del horario que ya empezó. No replanifica nada."""
+        g = cargar_plan(self.con, e)
+        if g is None or sesion not in g.horario.sesiones:
+            return Respuesta(tipo="rechazada", mensaje="Esa sesión no está en tu horario.", estado=self.estado(e))
+        if datetime.combine(sesion.dia, sesion.inicio) > self.ahora:
+            return Respuesta(tipo="rechazada", mensaje="Solo puedes marcar como hecha una sesión que ya empezó.", estado=self.estado(e))
+        marcar_hecha(self.con, e, sesion, hecha)
+        mensaje = f"¡Bien! Marqué la sesión de {sesion.actividad} como hecha." if hecha else f"Listo, la sesión de {sesion.actividad} ya no está marcada como hecha."
+        return Respuesta(tipo="marcada", mensaje=mensaje, estado=self.estado(e))
 
     def calificar(self, e: str, estrellas: int) -> Respuesta:
         """Botón ya quedó: guarda las estrellas con lo que propuso el MLP y el horario vigente, sin nombres. Una por plan: se reemplaza."""
