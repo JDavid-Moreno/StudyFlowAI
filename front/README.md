@@ -16,13 +16,14 @@ npm install
 npm run dev        # servidor de desarrollo en http://localhost:5173
 npm run build      # revisa los tipos y genera dist/
 npm run preview    # sirve el build
+npm run test:e2e   # prueba de humo con Playwright (la primera vez: npx playwright install chromium)
 ```
 
 El puerto 5173 es el que la API acepta por defecto en `STUDYFLOW_CORS`.
 
 ## Cómo correrlo con la API
 
-En una terminal, desde la raíz del repo (el primer arranque tarda por TensorFlow):
+En una terminal, desde la raíz del repo:
 
 ```bash
 uv run uvicorn studyflow.api:app --reload
@@ -42,6 +43,8 @@ Abre `http://localhost:5173`. Para cambiar la dirección de la API o usar el mod
 ```
 front/
 ├── index.html
+├── playwright.config.ts          # prueba de humo: levanta Vite con el cliente simulado en el puerto 5174
+├── e2e/humo.spec.ts              # las 5 pruebas de humo
 ├── public/logo.png               # ícono de la pestaña
 └── src/
     ├── main.tsx                  # punto de entrada
@@ -59,12 +62,15 @@ front/
     │   ├── PasoHorario.tsx         # paso 3: avisos, indicadores, calendario y menú de cada sesión
     │   ├── Asistente.tsx           # chat a la derecha y botón flotante
     │   ├── Calificacion.tsx        # Ya quedó, estrellas y la pregunta de modificar si la calificación es mala
+    │   ├── HorarioImprimible.tsx   # el horario con el diseño de la página para guardarlo como PDF
+    │   ├── AvisoPrivacidad.tsx     # banner de privacidad con "Estoy de acuerdo" y el texto completo
     │   ├── Tema.tsx                # interruptor de modo claro y oscuro
     │   └── Avisos.tsx              # avisos flotantes y ventana de confirmación
     └── utils/
         ├── fechas.ts             # fechas y horas
         ├── formulario.ts         # validación del formulario y conversión desde y hacia PlanEntrada
         ├── pendiente.ts          # confirmación pendiente guardada en el navegador
+        ├── ics.ts                # archivo de calendario (.ics) con las sesiones y las entregas
         └── horario.ts            # huecos libres y reglas del calendario (la API valida de nuevo)
 ```
 
@@ -94,6 +100,17 @@ La calificación se guarda apenas se elige, así no se pierde si el estudiante s
 
 No se usan carpetas llamadas `lib`, `build` ni `dist` dentro de `src`, porque el `.gitignore` de la raíz las ignora.
 
+## Aviso de privacidad
+
+Al entrar, un banner abajo (`AvisoPrivacidad.tsx`) resume qué se guarda y por cuánto tiempo, con *Ver más* (el detalle) y **Estoy de acuerdo**. Mientras no se acepte, *Generar mi horario* no envía nada: resalta el banner y avisa. La aceptación se guarda en el navegador (`localStorage`, clave `studyflow-privacidad`, con versión: si el texto cambia, se sube la versión y se vuelve a pedir). El pie de página tiene el enlace *Aviso de privacidad* para releerlo.
+
+## Llevarse el horario
+
+Dos botones bajo el calendario, junto a *Eliminar horario*. Ninguno pide cuenta ni pasa por la API: usan el estado que ya tiene el front.
+
+- **Descargar PDF** (`HorarioImprimible.tsx`): un componente que se monta fuera de `#root` con un portal, oculto en pantalla y lo único visible al imprimir (`@media print` en `styles.css`). El botón llama a `window.print()` y el estudiante elige *Guardar como PDF*; el título de la página pasa a `Horario StudyFlow <fecha>`, que es el nombre del archivo. Lleva una portada (logo, rango del plan, indicadores, una tarjeta por actividad y lo sin asignar) y una hoja A4 por semana con el mismo calendario de la página. Cada semana muestra solo las horas con sesiones, reemplaza por una franja rayada los tramos de 2 h o más sin sesiones y ajusta la escala para caber en una hoja; las semanas sin sesiones no salen. La hoja no tiene margen de página (así el navegador no agrega fecha, título ni dirección) y siempre usa los colores claros.
+- **Agregar a mi calendario** (`utils/ics.ts`): arma un archivo iCalendar (RFC 5545) y lo descarga como `Horario StudyFlow <fecha>.ics`. Trae una cita por sesión desde hoy (*Estudiar: actividad*, en hora de Bogotá, con aviso 15 minutos antes) y un evento de todo el día por entrega. Cada evento tiene un identificador fijo, para que un calendario que lo reconozca lo actualice en vez de duplicarlo. Al descargarlo, una ventana explica cómo importarlo en iPhone o Mac, Google Calendar y Outlook, y recomienda un calendario aparte porque es una copia del momento.
+
 ## Correspondencia con la API
 
 | Acción en la interfaz | Ruta |
@@ -115,7 +132,8 @@ No se usan carpetas llamadas `lib`, `build` ni `dist` dentro de `src`, porque el
 - **No la hice:** la API solo lo acepta para sesiones que ya empezaron, así que el botón solo aparece en esas.
 - **Primer plan que no cabe:** `/estado` no trae plan, solo la decisión. El asistente se abre con las opciones y el horario aparece al resolverla.
 - **Confirmación pendiente:** `/estado` no la expone; el texto se guarda en el navegador por 30 minutos y se recupera al recargar.
-- **`texto_horario`:** el horario narrado por el redactor se muestra en el chat al consultar, crear el plan o aplicar un cambio del chat. Se apaga con `MOSTRAR_TEXTO_HORARIO` en `App.tsx`.
+- **`texto_horario`:** en una consulta es el horario narrado por el redactor; al crear el plan o aplicar un cambio, el mensaje corto de cierre (*Este es tu horario final…*). Se muestra en el chat y se apaga con `MOSTRAR_TEXTO_HORARIO` en `App.tsx`.
+- **Inactividad:** la API borra a quien no usa la página en 7 días. Si al abrir responde 404, el front avisa que el horario se eliminó por inactividad y empieza de nuevo.
 - **Tolerancia:** si el plan no cabe por poco, la API lo crea igual y manda un aviso por cada actividad con horas sin asignar; el front no calcula nada, muestra el aviso y el recuadro *Sin asignar*. El botón *Ejemplo con margen* del paso 1 arma un caso así para probarlo.
 - **Entregas urgentes:** una entrega con 1 o 2 días con tiempo de estudio se acepta con un aviso y queda en los primeros días. El front solo exige un día con disponibilidad antes de la entrega. El botón *Ejemplo urgente* del paso 1 arma un caso así.
 - **Límites:** 10 cambios por minuto y por estudiante (429) y 20 identificadores nuevos por IP y hora.

@@ -183,7 +183,9 @@ def crear_app(config: Config | None = None, mlp: Predictor | None = None, llamar
             raise HTTPException(429, "Se crearon demasiados estudiantes desde esta conexión. Intenta más tarde.")
         con = conectar(config.ruta_db)
         try:
-            return NuevoEstudiante(estudiante_id=Servicio(con, None, None, ahora()).nuevo_estudiante())
+            e = Servicio(con, None, None, ahora()).nuevo_estudiante()
+            registrar_visita(con, e, ahora())            # su inactividad se mide con el mismo reloj (Bogotá) que las demás visitas
+            return NuevoEstudiante(estudiante_id=e)
         finally:
             con.close()
 
