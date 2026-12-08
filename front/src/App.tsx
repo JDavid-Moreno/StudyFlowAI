@@ -11,9 +11,10 @@ import { PasoDisponibilidad } from './components/PasoDisponibilidad';
 import { PasoActividades } from './components/PasoActividades';
 import { PasoHorario } from './components/PasoHorario';
 import { InterruptorTema } from './components/Tema';
+import { AvisoPrivacidad, TextoPrivacidad, avisoAceptado } from './components/AvisoPrivacidad';
 import { BotonAsistente, Chat, type MensajeChat } from './components/Asistente';
 
-/** Si es true, el horario contado por el redactor (texto_horario) se muestra en el chat al consultar, crear el plan o aplicar un cambio del chat. */
+/** Si es true, texto_horario se muestra en el chat: en una consulta, el horario contado por el redactor; al crear o cambiar, el mensaje de cierre. */
 const MOSTRAR_TEXTO_HORARIO = true;
 
 const ir = (id: string) => document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -45,6 +46,8 @@ export default function App() {
   const [burbuja, setBurbuja] = useState(true);
   const [modal, setModal] = useState<DatosModal | null>(null);
   const { toasts, toast } = useToasts();
+  const [privacidad, setPrivacidad] = useState(avisoAceptado);
+  const [resaltarAviso, setResaltarAviso] = useState(false);
   const ocupado = useRef(false);
 
   const hayPlan = !!estado?.plan;
@@ -64,7 +67,7 @@ export default function App() {
       if (e instanceof ErrorApi && e.status === 404)
         return setModal({
           titulo: 'No encontramos tu sesión',
-          contenido: <p>El identificador que guardaba este navegador ya no existe en el servidor, así que el horario anterior no se puede recuperar. Empezaremos de nuevo con un identificador nuevo.</p>,
+          contenido: <p>El identificador que guardaba este navegador ya no existe en el servidor (los horarios sin uso se borran a los 7 días), así que el horario anterior no se puede recuperar. Empezaremos de nuevo con un identificador nuevo.</p>,
           ok: 'Entendido',
           soloOk: true,
           onOk: reiniciarTodo,
@@ -93,7 +96,10 @@ export default function App() {
         if (inicial.length) setMensajes(inicial);
       })
       .catch((e) => {
-        if (vivo && !(e instanceof ErrorApi && e.status === 404)) manejarError(e); // un 404 al abrir solo significa empezar de cero
+        if (!vivo) return;
+        if (e instanceof ErrorApi && e.status === 404)        // un 404 al abrir: el horario se borró por inactividad; se empieza de cero
+          toast('Tu horario anterior se eliminó porque pasaron 7 días sin usar la página. Crea uno nuevo cuando quieras.', 'warn');
+        else manejarError(e);
       });
     return () => {
       vivo = false;
@@ -189,6 +195,11 @@ export default function App() {
     });
 
   const generar = () => {
+    if (!privacidad) {
+      setResaltarAviso(true);
+      setTimeout(() => setResaltarAviso(false), 1600);
+      return toast('Para crear tu horario, primero acepta el aviso de privacidad (abajo).', 'warn');
+    }
     const e = validarFormulario(form, hoy);
     setErrores(e);
     if (e.length) {
@@ -362,7 +373,16 @@ export default function App() {
       <Toasts toasts={toasts} />
       <Modal datos={modal} cerrar={() => setModal(null)} />
 
-      <footer>StudyFlow AI · PTIA 2026-2</footer>
+      <footer>
+        StudyFlow AI · PTIA 2026-2 ·{' '}
+        <button
+          className="link-privacidad"
+          onClick={() => setModal({ titulo: 'Aviso de privacidad', contenido: <TextoPrivacidad />, ok: 'Cerrar', soloOk: true, onOk: () => {} })}
+        >
+          Aviso de privacidad
+        </button>
+      </footer>
+      {!privacidad && <AvisoPrivacidad onAceptar={() => setPrivacidad(true)} resaltar={resaltarAviso} />}
     </>
   );
 }

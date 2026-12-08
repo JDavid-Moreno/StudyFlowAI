@@ -347,3 +347,16 @@ button.estrella:hover svg{transform:scale(1.12)}
 button.estrella:focus-visible{outline:2px solid var(--azul)}
 .estrellas.chicas .estrella{padding:0;cursor:default}
 .estrellas.chicas svg{width:18px;height:18px}
+
+/* Aviso de privacidad (banner inferior hasta aceptar) */
+.privacidad{position:fixed;left:0;right:0;bottom:0;z-index:45;background:var(--superficie);border-top:1px solid var(--borde);box-shadow:0 -8px 24px rgba(30,34,64,.12);padding:14px 0;transition:box-shadow .2s}
+.privacidad.resaltar{box-shadow:0 -8px 24px rgba(30,34,64,.12),0 0 0 3px var(--azul) inset}
+.privacidad-cuerpo{display:flex;align-items:center;gap:18px}
+.privacidad-texto{flex:1;font-size:13.5px;color:var(--texto)}
+.privacidad-texto p{margin:0}
+.privacidad-lista{margin:8px 0 0 18px;font-size:13px;color:var(--texto-suave);display:grid;gap:4px}
+.modal .privacidad-lista{margin:4px 0 0 18px;font-size:13.5px}
+.link-privacidad{border:none;background:none;font:inherit;color:var(--azul);font-weight:600;cursor:pointer;padding:0;text-decoration:underline}
+.privacidad .btn{flex:none}
+body:has(.privacidad){padding-bottom:110px}
+@media (max-width:760px){.privacidad-cuerpo{flex-direction:column;align-items:stretch}}
