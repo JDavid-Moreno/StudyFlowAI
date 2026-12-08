@@ -50,6 +50,10 @@ class Confirmacion(BaseModel):
     aceptar: bool
 
 
+class Marca(Sesion):
+    hecha: bool = True
+
+
 class Calificacion(BaseModel):
     estrellas: int = Field(ge=1, le=5)
 
@@ -223,6 +227,11 @@ def crear_app(config: Config | None = None, mlp: Predictor | None = None, llamar
     def intercambiar(cuerpo: Intercambio, x_estudiante_id: str = Header()) -> Respuesta:
         with servicio(x_estudiante_id) as s:
             return s.intercambiar(x_estudiante_id, cuerpo.a.dia, cuerpo.a.hora, cuerpo.b.dia, cuerpo.b.hora)
+
+    @app.post("/sesiones/hecha")
+    def hecha(cuerpo: Marca, x_estudiante_id: str = Header()) -> Respuesta:
+        with servicio(x_estudiante_id) as s:
+            return s.marcar_hecha(x_estudiante_id, Sesion(**cuerpo.model_dump(exclude={"hecha"})), cuerpo.hecha)
 
     @app.post("/retroalimentacion")
     def retroalimentacion(cuerpo: Calificacion, x_estudiante_id: str = Header()) -> Respuesta:

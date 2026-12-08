@@ -406,3 +406,28 @@ body:has(.privacidad){padding-bottom:110px}
 /* Instrucciones del archivo de calendario (.ics) */
 .instrucciones-ics p{margin-bottom:8px}
 .instrucciones-ics ul{margin:0 0 10px 18px;font-size:14px;color:var(--texto-suave);display:grid;gap:4px}
+
+/* --- Sesiones hechas y avance --- */
+.sesion.hecha{opacity:.72}
+.sesion.hecha::after{content:'✓';position:absolute;top:5px;right:6px;width:18px;height:18px;border-radius:50%;background:var(--ok);color:#fff;font-size:11px;font-weight:800;display:flex;align-items:center;justify-content:center}
+.sesion.hecha b{padding-right:20px}
+.avance{margin-top:16px;padding:18px 22px}
+.avance-cab{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:6px}
+.avance-cab h3{font-size:16px}
+.racha{font-size:13px;font-weight:700;background:var(--durazno);border:1px solid var(--borde-durazno);border-radius:999px;padding:3px 10px}
+.avance-ayuda{font-size:13px;color:var(--texto-suave);margin-bottom:6px}
+.avance ul{list-style:none;display:grid;grid-template-columns:repeat(2,1fr);gap:12px 24px;margin-top:8px}
+.avance-fila{display:flex;justify-content:space-between;gap:8px;font-size:13px;margin-bottom:2px}
+.avance-nombre{font-weight:700;display:flex;align-items:center;gap:6px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.avance-entrega{color:var(--texto-suave);font-size:12px;white-space:nowrap}
+.avance-texto{font-size:13px;color:var(--texto-suave)}
+.avance-num{font-size:16px;font-weight:800;color:var(--texto);margin-right:2px}
+.avance li.completa .avance-texto,.avance li.completa .avance-num{color:var(--ok);font-weight:700}
+@media (max-width:720px){.avance ul{grid-template-columns:1fr}}
+@media print{.avance{display:none}}
+
+/* --- Seguir en otro dispositivo --- */
+.otro-dispositivo p{font-size:14px;margin-bottom:10px}
+.otro-dispositivo .enlace{display:flex;gap:8px;margin-bottom:10px}
+.otro-dispositivo input{flex:1;min-width:0;font-size:13px;padding:8px 10px;border:1px solid var(--borde);border-radius:10px;background:var(--fondo-col);color:var(--texto)}
+.otro-dispositivo .advertencia{font-size:13px;color:var(--rojo-texto)}

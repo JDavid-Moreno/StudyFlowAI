@@ -97,3 +97,28 @@ test('agregar a mi calendario: descarga un .ics válido con las sesiones y las e
   expect((ics.match(/SUMMARY:Estudiar: /g) ?? []).length).toBeGreaterThan(0);
   await expect(page.getByRole('dialog').getByText('Agrega tu horario a tu calendario')).toBeVisible();
 });
+
+test('marcar una sesión como hecha: se ve en el calendario, en el avance y en la racha, y se puede desmarcar', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-12-07T08:00:00'));      // lunes: el ejemplo tiene tiempo de 18:00 a 21:00
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Estoy de acuerdo' }).click();
+  await page.getByRole('button', { name: 'Rellenar con un ejemplo' }).click();
+  await page.getByRole('button', { name: /Generar/ }).click();
+  const avance = page.getByRole('region', { name: 'Tu avance' });
+  await expect(avance.getByText('márcala con')).toBeVisible();
+  const sesion = page.locator('.col-dia.hoy .sesion').first();
+  await expect(sesion.locator('[data-op="hecha"]')).toHaveCount(0);            // todavía no empieza
+
+  await page.clock.setFixedTime(new Date('2026-12-07T23:30:00'));      // ya pasaron las sesiones de hoy
+  await page.getByRole('button', { name: 'Semana siguiente' }).click();
+  await page.getByRole('button', { name: 'Semana anterior' }).click();
+  await expect(avance.getByText(/por confirmar/).first()).toBeVisible();
+  await sesion.locator('[data-op="hecha"]').click();
+  await expect(sesion).toHaveClass(/hecha/);
+  await expect(avance.getByText('🔥 1 día')).toBeVisible();
+  await expect(avance.locator('.avance-num').filter({ hasText: /^[1-9]/ })).toHaveCount(1);
+
+  await sesion.locator('[data-op="deshacer"]').click();
+  await expect(sesion).not.toHaveClass(/hecha/);
+  await expect(avance.getByText('🔥')).toHaveCount(0);
+});

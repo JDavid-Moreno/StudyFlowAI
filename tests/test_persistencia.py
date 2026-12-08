@@ -38,10 +38,10 @@ def falla_integridad(fn, fragmento: str):
 
 
 def test_crea_todas_las_tablas():
-    """conectar crea las ocho tablas del esquema."""
+    """conectar crea todas las tablas del esquema."""
     tablas = {fila["name"] for fila in base().execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
     assert tablas == {"estudiantes", "planes", "actividades", "franjas", "sesiones", "resumen", "orden_pendiente", "decision_pendiente",
-                      "propuesta", "retro", "retro_actividades", "ultima_visita"}
+                      "propuesta", "retro", "retro_actividades", "ultima_visita", "sesiones_hechas"}
 
 
 def test_reconectar_no_borra_nada():
@@ -518,3 +518,36 @@ def test_sin_visita_cuenta_la_creacion():
     con.execute("UPDATE estudiantes SET creado_en = ? WHERE id = ?", ("2026-11-01T08:00:00", e))
     assert limpiar_inactivos(con, datetime(2026, 11, 8, 7, 59)) == 0
     assert limpiar_inactivos(con, datetime(2026, 11, 8, 8, 1)) == 1 and not existe_estudiante(con, e)
+
+
+# --- Sesiones hechas ------------------------------------------------------------------------------
+def test_marcar_hecha():
+    """Se marca y se desmarca; leer solo devuelve las que siguen en el horario; un plan nuevo o eliminar el horario las borra."""
+    from studyflow.persistencia import borrar_hechas, leer_hechas, marcar_hecha
+    con, (p, r) = base(), ejemplo()
+    e = nuevo_estudiante(con)
+    guardar_plan(con, e, p, INICIO, r)
+    a, b = r.sesiones[0], r.sesiones[1]
+    marcar_hecha(con, e, a)
+    marcar_hecha(con, e, b)
+    marcar_hecha(con, e, a)                                   # dos veces no duplica
+    assert leer_hechas(con, e, r.sesiones) == [a, b] and contar(con, "sesiones_hechas") == 2
+    marcar_hecha(con, e, b, hecha=False)
+    assert leer_hechas(con, e, r.sesiones) == [a]
+    assert leer_hechas(con, e, r.sesiones[1:]) == []           # la sesión ya no está en el horario: no aparece
+    borrar_hechas(con, e)
+    assert contar(con, "sesiones_hechas") == 0
+    marcar_hecha(con, e, a)
+    eliminar_plan(con, e)
+    assert contar(con, "sesiones_hechas") == 0
+
+
+def test_las_hechas_sobreviven_a_guardar_el_plan():
+    """guardar_plan reemplaza las sesiones en cada cambio; la marca sigue porque cuelga del estudiante."""
+    from studyflow.persistencia import borrar_hechas, leer_hechas, marcar_hecha
+    con, (p, r) = base(), ejemplo()
+    e = nuevo_estudiante(con)
+    guardar_plan(con, e, p, INICIO, r)
+    marcar_hecha(con, e, r.sesiones[0])
+    guardar_plan(con, e, p, INICIO, r)
+    assert leer_hechas(con, e, cargar_plan(con, e).horario.sesiones) == [r.sesiones[0]]

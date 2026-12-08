@@ -7,3 +7,6 @@ import type { ClienteApi } from './tipos';
 
 export const api: ClienteApi = import.meta.env.VITE_API_MODO === 'simulada' ? apiSimulada : apiReal;
 export * from './tipos';
+/** Con el cliente simulado no hay identificador que compartir: "Seguir en otro dispositivo" se oculta. */
+export const modoSimulado = import.meta.env.VITE_API_MODO === 'simulada';
+export { idGuardado, usarId } from './real';
