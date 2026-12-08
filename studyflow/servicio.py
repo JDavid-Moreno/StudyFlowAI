@@ -19,6 +19,8 @@ from studyflow.retroalimentacion import armar_retro, propuesta
 AVISO_REEMPLAZO = "Ya tienes un plan. Si creas uno nuevo, el anterior y sus cambios se eliminarán. ¿Quieres continuar?"
 ELIMINADO = "Listo, eliminé tu horario. Cuando quieras, crea uno nuevo con el formulario."
 CALIFICADA = "¡Gracias! Guardé tu calificación de este horario."
+CIERRE = "Este es tu horario final. Si quieres modificar, agregar o eliminar algo, estoy listo para ayudarte."   # tras crear o cambiar: el horario ya se ve
+CREADO = "Listo, armé tu horario."
 SIN_PENDIENTE = "No tengo ningún cambio esperando tu confirmación (o pasaron más de 30 minutos). Pídemelo de nuevo."
 
 
@@ -57,7 +59,7 @@ class Respuesta(BaseModel):
     tipo: Literal["confirmacion", "confirmar_reemplazo", "aplicada", "decision", "pregunta", "consulta", "cancelada", "descartada",
                   "rechazada", "aclaracion", "fuera_de_alcance", "sin_pendiente", "eliminado", "calificada"]
     mensaje: str
-    texto_horario: str | None = None    # el horario contado por el redactor (o su plantilla)
+    texto_horario: str | None = None    # consulta: el horario contado por el redactor (o su plantilla); al crear o cambiar, el mensaje de cierre
     avisos: list[str] = []
     estado: Estado
 
@@ -100,6 +102,8 @@ class Servicio:
         if r.tipo != "rechazada":
             descartar_orden_pendiente(self.con, e)      # hablaba del plan anterior; la decisión la reemplaza _guardar
             iniciar_propuesta(self.con, e)              # plan nuevo: espera su propuesta y su calificación
+        if r.tipo == "aplicada":
+            r.mensaje = CREADO
         return self._guardar(e, r)
 
     def mensaje(self, e: str, texto: str) -> Respuesta:
@@ -176,7 +180,7 @@ class Servicio:
         if r.tipo == "aplicada":
             guardar_plan(self.con, e, r.vigente.plan, self.ahora.date(), r.vigente.horario, r.vigente.fijadas)
             self._retro_al_aplicar(e, r)
-            texto = self._redactar(r.vigente.horario)
+            texto = CIERRE                              # el estudiante ya ve el horario: no se narra (ni se llama al LLM)
         elif r.tipo in ("decision", "pregunta"):
             guardar_decision_pendiente(self.con, e, r.decision)
         elif r.tipo == "cancelada":
