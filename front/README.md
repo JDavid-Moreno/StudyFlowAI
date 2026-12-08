@@ -44,7 +44,7 @@ Abre `http://localhost:5173`. Para cambiar la dirección de la API o usar el mod
 front/
 ├── index.html
 ├── playwright.config.ts          # prueba de humo: levanta Vite con el cliente simulado en el puerto 5174
-├── e2e/humo.spec.ts              # las 5 pruebas de humo
+├── e2e/humo.spec.ts              # las 6 pruebas de humo
 ├── public/logo.png               # ícono de la pestaña
 └── src/
     ├── main.tsx                  # punto de entrada
@@ -61,6 +61,8 @@ front/
     │   ├── PasoActividades.tsx     # paso 2: actividades y botón de generar
     │   ├── PasoHorario.tsx         # paso 3: avisos, indicadores, calendario y menú de cada sesión
     │   ├── Asistente.tsx           # chat a la derecha y botón flotante
+    │   ├── Avance.tsx              # tarjeta Tu avance: horas hechas por actividad, por confirmar, entrega y racha
+    │   ├── OtroDispositivo.tsx     # enlace para seguir el horario en otro dispositivo, con Copiar
     │   ├── Calificacion.tsx        # Ya quedó, estrellas y la pregunta de modificar si la calificación es mala
     │   ├── HorarioImprimible.tsx   # el horario con el diseño de la página para guardarlo como PDF
     │   ├── AvisoPrivacidad.tsx     # banner de privacidad con "Estoy de acuerdo" y el texto completo
@@ -70,6 +72,7 @@ front/
         ├── fechas.ts             # fechas y horas
         ├── formulario.ts         # validación del formulario y conversión desde y hacia PlanEntrada
         ├── pendiente.ts          # confirmación pendiente guardada en el navegador
+        ├── enlace.ts             # enlace ?id= de otro dispositivo: armarlo, leerlo y quitarlo de la dirección
         ├── ics.ts                # archivo de calendario (.ics) con las sesiones y las entregas
         └── horario.ts            # huecos libres y reglas del calendario (la API valida de nuevo)
 ```
@@ -100,6 +103,23 @@ La calificación se guarda apenas se elige, así no se pierde si el estudiante s
 
 No se usan carpetas llamadas `lib`, `build` ni `dist` dentro de `src`, porque el `.gitignore` de la raíz las ignora.
 
+## Sesiones hechas y avance
+
+- **En el calendario:** una sesión que ya empezó muestra **✓ Sí** y **✕ No**. *Sí* la marca como hecha de una vez (no hay ventana de confirmación porque no cambia el horario). Un bloque hecho queda atenuado con un check verde (clase `hecha`) y **↺** lo desmarca. Las sesiones cortas no tienen espacio para los botones: se marcan desde su menú (*✓ La hice* o *Desmarcar como hecha*).
+- **Bloques y sesiones:** la API marca sesiones, y un bloque del calendario puede tener varias. El front marca, una por una, las sesiones del bloque que ya empezaron; el bloque cuenta como hecho cuando todas ellas lo están (`bloqueHecho` en `utils/horario.ts`).
+- **Tu avance** (`Avance.tsx`, debajo del calendario): por actividad, las horas hechas sobre las del plan (*3 h / 4 h hechas*, en verde con *✓ Completa* al llegar), cuántas sesiones ya empezaron sin confirmar, la entrega (*en 3 días*) y la racha *🔥 N días seguidos* con al menos una sesión hecha. La racha cuenta hacia atrás desde hoy, o desde ayer si hoy todavía no marca nada, así no se rompe en la mañana. No sale en el PDF.
+
+## Seguir en otro dispositivo
+
+El botón *Seguir en otro dispositivo* (bajo el calendario) abre una ventana con el enlace `<dirección de la página>?id=<identificador>`, un botón *Copiar* y la advertencia de que quien tenga el enlace puede ver y cambiar el horario. Al abrir la página con `?id=` (`utils/enlace.ts`):
+
+- El parámetro se quita de la dirección con `history.replaceState`, para que no quede a la vista ni se copie sin querer.
+- Si no tiene la forma de un identificador (32 caracteres hexadecimales), se avisa y se sigue con el que había.
+- Si el navegador no tenía identificador, o es el mismo, se adopta y se carga el horario.
+- Si tenía otro, se pregunta: *Abrir el del enlace* (lo adopta y recarga) o *Quedarme con el actual*.
+
+Con el cliente simulado el botón no aparece, porque no hay identificador. En local se puede probar abriendo el enlace en otro navegador del mismo computador; en el celular, cuando la página esté desplegada.
+
 ## Aviso de privacidad
 
 Al entrar, un banner abajo (`AvisoPrivacidad.tsx`) resume qué se guarda y por cuánto tiempo, con *Ver más* (el detalle) y **Estoy de acuerdo**. Mientras no se acepte, *Generar mi horario* no envía nada: resalta el banner y avisa. La aceptación se guarda en el navegador (`localStorage`, clave `studyflow-privacidad`, con versión: si el texto cambia, se sube la versión y se vuelve a pedir). El pie de página tiene el enlace *Aviso de privacidad* para releerlo.
@@ -124,12 +144,14 @@ Dos botones bajo el calendario, junto a *Eliminar horario*. Ninguno pide cuenta 
 | Soltar una sesión encima de otra | `POST /sesiones/intercambiar` |
 | Botón "✕ No" o "No la hice" | `POST /sesiones/no-hecha`, una llamada por cada sesión del bloque que ya empezó |
 | Elegir las estrellas después de *Ya quedó* | `POST /retroalimentacion` con `estrellas` de 1 a 5 |
+| Botón "✓ Sí" o "✓ La hice", y "↺" o "Desmarcar como hecha" | `POST /sesiones/hecha` (con `hecha: true` o `false`), una llamada por cada sesión del bloque que ya empezó |
+| Abrir la página con `?id=` | Ninguna nueva: se adopta el identificador y se llama `GET /estado` |
 
 ## Cosas que la API define y la interfaz respeta
 
 - **Identificador:** se crea la primera vez que se genera un plan y se guarda en `localStorage`. Un 404 lo borra y muestra un aviso.
 - **Horas:** la API devuelve `HH:MM:SS`; `real.ts` las recorta a `HH:MM` al recibirlas.
-- **No la hice:** la API solo lo acepta para sesiones que ya empezaron, así que el botón solo aparece en esas.
+- **Hecha y no la hice:** la API solo los acepta para sesiones que ya empezaron, así que los botones solo aparecen en esas. Si una sesión marcada como hecha se declara no hecha, pierde la marca.
 - **Primer plan que no cabe:** `/estado` no trae plan, solo la decisión. El asistente se abre con las opciones y el horario aparece al resolverla.
 - **Confirmación pendiente:** `/estado` no la expone; el texto se guarda en el navegador por 30 minutos y se recupera al recargar.
 - **`texto_horario`:** en una consulta es el horario narrado por el redactor; al crear el plan o aplicar un cambio, el mensaje corto de cierre (*Este es tu horario final…*). Se muestra en el chat y se apaga con `MOSTRAR_TEXTO_HORARIO` en `App.tsx`.
