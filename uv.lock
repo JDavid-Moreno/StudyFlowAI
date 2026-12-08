@@ -3469,20 +3469,14 @@ wheels = [
 name = "studyflow"
 version = "0.1.0"
 source = { editable = "." }
+default-groups = ["dev", "notebooks"]
 dependencies = [
     { name = "fastapi" },
-    { name = "ipykernel" },
-    { name = "jupyterlab" },
-    { name = "matplotlib" },
     { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "numpy", version = "2.5.3", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
     { name = "openai" },
-    { name = "pandas" },
     { name = "pydantic" },
     { name = "python-dotenv" },
-    { name = "scipy", version = "1.17.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
-    { name = "scipy", version = "1.18.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
-    { name = "tensorflow" },
     { name = "uvicorn" },
 ]
 
@@ -3491,20 +3485,23 @@ dev = [
     { name = "httpx" },
     { name = "pytest" },
 ]
+notebooks = [
+    { name = "ipykernel" },
+    { name = "jupyterlab" },
+    { name = "matplotlib" },
+    { name = "pandas" },
+    { name = "scipy", version = "1.17.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
+    { name = "scipy", version = "1.18.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
+    { name = "tensorflow" },
+]
 
 [package.metadata]
 requires-dist = [
     { name = "fastapi", specifier = ">=0.115" },
-    { name = "ipykernel", specifier = ">=6.29" },
-    { name = "jupyterlab", specifier = ">=4.2" },
-    { name = "matplotlib", specifier = ">=3.8" },
     { name = "numpy", specifier = ">=1.26" },
     { name = "openai", specifier = ">=3.42" },
-    { name = "pandas", specifier = ">=2.2" },
     { name = "pydantic", specifier = ">=2.9" },
     { name = "python-dotenv", specifier = ">=1.0" },
-    { name = "scipy", specifier = ">=1.13" },
-    { name = "tensorflow", specifier = ">=2.21.0" },
     { name = "uvicorn", specifier = ">=0.30" },
 ]
 
@@ -3512,6 +3509,14 @@ requires-dist = [
 dev = [
     { name = "httpx", specifier = ">=0.27" },
     { name = "pytest", specifier = ">=8.3" },
+]
+notebooks = [
+    { name = "ipykernel", specifier = ">=6.29" },
+    { name = "jupyterlab", specifier = ">=4.2" },
+    { name = "matplotlib", specifier = ">=3.8" },
+    { name = "pandas", specifier = ">=2.2" },
+    { name = "scipy", specifier = ">=1.13" },
+    { name = "tensorflow", specifier = ">=2.21.0" },
 ]
 
 [[package]]

@@ -225,3 +225,7 @@ __marimo__/
 
 # StudyFlow: bases de datos SQLite (guardan datos de estudiantes)
 *.db
+
+# Pruebas del front con Playwright
+front/test-results/
+front/playwright-report/
