@@ -8,6 +8,7 @@ import {
 } from '../utils/horario';
 import type { DatosModal } from './Avisos';
 import { Calificacion } from './Calificacion';
+import { HorarioImprimible } from './HorarioImprimible';
 
 interface Props {
   estado: Estado;
@@ -129,6 +130,15 @@ export function PasoHorario(p: Props) {
       cancelar: 'Volver',
       onOk: p.onEliminar,
     });
+
+  /** Abre la ventana de imprimir con todas las semanas; ahí se elige "Guardar como PDF". El título de la página da el nombre del archivo. */
+  const descargar = () => {
+    const titulo = document.title;
+    document.title = `Horario StudyFlow ${hoy}`;
+    window.addEventListener('afterprint', () => (document.title = titulo), { once: true });
+    p.toast('En la ventana que se abre, elige "Guardar como PDF" como destino.', 'ok');
+    setTimeout(() => window.print(), 50);
+  };
 
   const moverADia = (b: Bloque, dia: string) => {
     if (dia === b.dia) return p.toast('Ya está en ese día. Suéltala en la columna del día, a la hora que quieras.', 'warn');
@@ -364,12 +374,14 @@ export function PasoHorario(p: Props) {
           </div>
 
           <div className="acciones">
+            <button className="btn btn-sec" onClick={descargar}>Descargar PDF</button>
             <button className="btn btn-principal" onClick={pedirEliminar}>Eliminar horario</button>
           </div>
         </div>
 
         <Calificacion calificacion={p.estado.calificacion ?? null} onCalificar={p.onCalificar} onModificar={p.onAbrirChat} />
       </div>
+      <HorarioImprimible estado={estado} hoy={hoy} />
 
       {pop && (
         <MenuSesion

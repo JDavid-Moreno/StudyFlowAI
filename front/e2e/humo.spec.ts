@@ -59,3 +59,25 @@ test('crear el horario, calificarlo y eliminarlo', async ({ page }) => {
   await expect(page.locator('.sesion')).toHaveCount(0);
   await expect(page.locator('#calificacion')).toHaveCount(0);
 });
+
+test('descargar PDF: abre la impresión con todas las semanas y nada más de la página', async ({ page }) => {
+  await page.addInitScript(() => {
+    (window as unknown as { impresiones: number }).impresiones = 0;
+    window.print = () => { (window as unknown as { impresiones: number }).impresiones += 1; };
+  });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Estoy de acuerdo' }).click();
+  await page.getByRole('button', { name: 'Rellenar con un ejemplo' }).click();
+  await page.getByRole('button', { name: /Generar/ }).click();
+  await expect(page.locator('.sesion').first()).toBeVisible({ timeout: 15_000 });
+  await expect(page.locator('.imprimible')).toBeHidden();                       // en pantalla no se ve
+  await page.getByRole('button', { name: 'Descargar PDF' }).click();
+  await expect.poll(() => page.evaluate(() => (window as unknown as { impresiones: number }).impresiones)).toBe(1);
+  await page.emulateMedia({ media: 'print' });
+  await expect(page.locator('.imprimible')).toBeVisible();
+  await expect(page.locator('#root')).toBeHidden();
+  const semanas = await page.locator('.imp-semana').count();
+  expect(semanas).toBeGreaterThan(1);                                            // el ejemplo dura dos semanas: salen todas
+  expect(await page.locator('.imp-sesion').count()).toBeGreaterThan(0);
+  await expect(page.locator('.imprimible')).toContainText('Mi horario de estudio');
+});
