@@ -16,8 +16,7 @@ from studyflow.redactor import filtrar, redactar, texto_plantilla, validar_texto
 from studyflow.validador import Estado, validar
 from test_interprete import llm_real
 
-pytest.importorskip("keras")
-from studyflow.mlp import PredictorMLP  # noqa: E402
+from studyflow.mlp import PredictorMLP
 
 
 @pytest.fixture(scope="module")

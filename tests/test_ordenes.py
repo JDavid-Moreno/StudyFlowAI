@@ -15,8 +15,7 @@ from studyflow.ordenes import (CambioHoras, DESEO, Decision, PlanVigente, REALID
                                _traslapan, aplicar, crear_plan, marcar_no_hecha, proponer_recorte, texto_recorte)
 from studyflow.validador import urgentes, validar
 
-pytest.importorskip("keras")
-from studyflow.mlp import PredictorMLP  # noqa: E402
+from studyflow.mlp import PredictorMLP
 
 
 @pytest.fixture(scope="module")

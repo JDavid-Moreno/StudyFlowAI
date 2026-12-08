@@ -63,7 +63,26 @@ def test_flujo_completo_por_http(tmp_path):
         assert hecho["tipo"] == "aplicada"
         estado = c.get("/estado", headers=h).json()
         assert estado == hecho["estado"] and not any(s["dia"] == f(1, HOY) for s in estado["horario"]["sesiones"])
-    assert llm.llamadas == ["Redaccion", "OrdenLLM", "Redaccion"]
+    assert llm.llamadas == ["OrdenLLM"]                     # crear y aplicar no narran el horario
+
+
+def test_inactivo_se_borra_y_da_404(tmp_path):
+    """Al arrancar, la API borra a quien no la usa hace 7 días: su identificador da 404. Cada petición cuenta como uso."""
+    import sqlite3
+    c, _ = cliente(tmp_path)
+    with c:
+        viejo, activo = nuevo(c), nuevo(c)
+        assert c.get("/estado", headers=activo).status_code == 200
+    con = sqlite3.connect(tmp_path / "api.db")
+    with con:
+        hace = (datetime.now(ZoneInfo("America/Bogota")) - timedelta(days=8)).replace(tzinfo=None).isoformat(timespec="seconds")
+        con.execute("UPDATE estudiantes SET creado_en = ? WHERE id = ?", (hace, viejo["X-Estudiante-Id"]))
+        con.execute("DELETE FROM ultima_visita WHERE estudiante_id = ?", (viejo["X-Estudiante-Id"],))
+    con.close()
+    c, _ = cliente(tmp_path)
+    with c:
+        assert c.get("/estado", headers=viejo).status_code == 404
+        assert c.get("/estado", headers=activo).status_code == 200
 
 
 def test_retroalimentacion_por_http(tmp_path):
@@ -127,16 +146,15 @@ def test_limite_de_estudiantes_por_ip(tmp_path):
 
 
 def test_tope_diario_del_llm(tmp_path):
-    """Al llegar al tope del día no se llama más al LLM: el intérprete avisa y el redactor usa su plantilla."""
+    """Al llegar al tope del día no se llama más al LLM: el intérprete avisa. Crear el plan no gasta llamadas."""
     c, llm = cliente(tmp_path, {"accion": "fuera_de_alcance", "motivo": "saludo"}, llm_dia=1)
     with c:
         h = nuevo(c)
-        creado = c.post("/plan", json={"plan": plan_json()}, headers=h).json()       # gasta la única llamada (redactor)
-        assert creado["tipo"] == "aplicada"
+        assert c.post("/plan", json={"plan": plan_json()}, headers=h).json()["tipo"] == "aplicada"
+        assert c.post("/mensaje", json={"texto": "hola"}, headers=h).json()["tipo"] == "fuera_de_alcance"     # gasta la única llamada
         r = c.post("/mensaje", json={"texto": "hola"}, headers=h).json()
         assert r["tipo"] == "rechazada" and "Inténtalo de nuevo" in r["mensaje"]
-        c.post("/plan", json={"plan": plan_json(), "reemplazar": True}, headers=h)
-    assert llm.llamadas == ["Redaccion"]
+    assert llm.llamadas == ["OrdenLLM"]
 
 
 def test_eliminar_plan_por_http(tmp_path):
@@ -170,7 +188,6 @@ def test_flujo_con_el_llm_real(tmp_path):
     """Crear el plan, pedir un cambio por chat y confirmarlo con el LLM y el MLP reales (3 llamadas al LLM)."""
     if not os.environ.get("OPENAI_API_KEY", "").strip():
         pytest.skip("sin OPENAI_API_KEY en el .env")
-    pytest.importorskip("keras")
     from studyflow.llm import llamar_llm
     from studyflow.mlp import PredictorMLP
     with TestClient(crear_app(Config(ruta_db=str(tmp_path / "real.db")), mlp=PredictorMLP(), llamar=llamar_llm)) as c:
