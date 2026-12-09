@@ -5,6 +5,7 @@
 import type { ClienteApi, Estado, Lugar, MoverCuerpo, PlanEntrada, Respuesta, Sesion } from './tipos';
 import { ErrorApi } from './tipos';
 
+// En Docker el front se compila con VITE_API_URL=/ : la API está en la misma dirección que la página.
 const URL_BASE: string = (import.meta.env.VITE_API_URL ?? 'http://localhost:8000').replace(/\/$/, '');
 const CLAVE_ID = 'studyflow.estudiante_id';
 

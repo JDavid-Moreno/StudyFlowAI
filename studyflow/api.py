@@ -34,6 +34,7 @@ class Config:
     estudiantes_ip_hora: int = field(default_factory=lambda: int(os.environ.get("LIMITE_ESTUDIANTES_IP_HORA", 20)))
     llm_dia: int = field(default_factory=lambda: int(os.environ.get("LIMITE_LLM_DIA", 500)))
     dias_inactivo: int = field(default_factory=lambda: int(os.environ.get("STUDYFLOW_DIAS_INACTIVO", DIAS_INACTIVO)))
+    carpeta_front: str | None = field(default_factory=lambda: os.environ.get("STUDYFLOW_FRONT") or None)   # el front compilado (en Docker)
 
 
 # --- Cuerpos de las peticiones --------------------------------------------------------------------
@@ -242,6 +243,12 @@ def crear_app(config: Config | None = None, mlp: Predictor | None = None, llamar
     def no_hecha(cuerpo: Sesion, x_estudiante_id: str = Header()) -> Respuesta:
         with servicio(x_estudiante_id) as s:
             return s.no_hecha(x_estudiante_id, cuerpo)
+
+    # En Docker la API también sirve el front compilado, en la misma dirección: así no hace falta CORS.
+    # Se monta al final para que las rutas de la API tengan prioridad; "/" devuelve index.html.
+    if config.carpeta_front:
+        from fastapi.staticfiles import StaticFiles
+        app.mount("/", StaticFiles(directory=config.carpeta_front, html=True), name="front")
 
     return app
 

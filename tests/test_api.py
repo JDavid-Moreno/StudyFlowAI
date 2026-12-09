@@ -39,6 +39,25 @@ def test_salud_usa_la_hora_de_bogota(tmp_path):
     assert abs(hora - datetime.now(ZoneInfo("America/Bogota")).replace(tzinfo=None)) < timedelta(minutes=1)
 
 
+def test_sirve_el_front_compilado_sin_tapar_la_api(tmp_path):
+    """Con STUDYFLOW_FRONT (en Docker) "/" devuelve la página y sus archivos, y las rutas de la API siguen respondiendo JSON."""
+    front = tmp_path / "front"
+    (front / "assets").mkdir(parents=True)
+    (front / "index.html").write_text("<!doctype html><title>StudyFlow</title>")
+    (front / "assets" / "app.js").write_text("console.log(1)")
+    c, _ = cliente(tmp_path, carpeta_front=str(front))
+    with c:
+        pagina = c.get("/?id=abc")
+        assert pagina.status_code == 200 and "StudyFlow" in pagina.text and pagina.headers["content-type"].startswith("text/html")
+        assert c.get("/assets/app.js").status_code == 200
+        assert c.get("/salud").json()["estado"] == "ok"
+        assert c.post("/estudiantes").status_code == 201
+        assert c.get("/no-existe.txt").status_code == 404
+    sin, _ = cliente(tmp_path)
+    with sin:
+        assert sin.get("/").status_code == 404                  # sin la variable (en local) no se sirve nada en "/"
+
+
 def test_identificador_desconocido_o_ausente(tmp_path):
     """Un identificador que no existe da 404 (el front pide otro) y sin encabezado la petición es inválida (422)."""
     c, _ = cliente(tmp_path)
