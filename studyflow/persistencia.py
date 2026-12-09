@@ -1,4 +1,4 @@
-"""Persistencia con SQLite (esquema, plan y horario, orden y decisión pendientes, retroalimentación, inactivos, sesiones hechas). Ver StudyFlow_Persistencia.ipynb."""
+"""Persistencia con SQLite (esquema, plan y horario, orden y decisión pendientes, retroalimentación, inactivos, sesiones hechas, deshacer). Ver StudyFlow_Persistencia.ipynb."""
 import sqlite3
 import uuid
 from datetime import date, datetime, timedelta
@@ -90,6 +90,13 @@ CREATE TABLE IF NOT EXISTS sesiones_hechas (
     fin           TEXT NOT NULL,
     actividad     TEXT NOT NULL,
     PRIMARY KEY (estudiante_id, dia, inicio)
+);
+
+CREATE TABLE IF NOT EXISTS plan_anterior (
+    estudiante_id TEXT PRIMARY KEY REFERENCES estudiantes(id) ON DELETE CASCADE,
+    guardado      TEXT NOT NULL,
+    cambio        TEXT NOT NULL,
+    creado_en     TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS propuesta (
@@ -247,6 +254,7 @@ def eliminar_plan(con: sqlite3.Connection, estudiante_id: str) -> None:
         con.execute("DELETE FROM orden_pendiente WHERE estudiante_id = ?", (estudiante_id,))
         con.execute("DELETE FROM propuesta WHERE estudiante_id = ?", (estudiante_id,))
         con.execute("DELETE FROM sesiones_hechas WHERE estudiante_id = ?", (estudiante_id,))
+        con.execute("DELETE FROM plan_anterior WHERE estudiante_id = ?", (estudiante_id,))
 
 
 def guardar_orden_pendiente(con: sqlite3.Connection, estudiante_id: str, orden: Orden) -> None:
@@ -399,3 +407,31 @@ def borrar_hechas(con: sqlite3.Connection, estudiante_id: str) -> None:
     """Un plan nuevo empieza sin sesiones hechas."""
     with con:
         con.execute("DELETE FROM sesiones_hechas WHERE estudiante_id = ?", (estudiante_id,))
+
+
+# --- Deshacer el último cambio (paso 11) ----------------------------------------------------------
+
+class Anterior(BaseModel):
+    """El estado antes del último cambio y qué cambio vino después."""
+
+    guardado: PlanGuardado
+    cambio: str
+
+
+def guardar_anterior(con: sqlite3.Connection, estudiante_id: str, guardado: PlanGuardado, cambio: str) -> None:
+    """Guarda el estado anterior a un cambio; solo se recuerda el último."""
+    with con:
+        con.execute("INSERT OR REPLACE INTO plan_anterior VALUES (?, ?, ?, ?)",
+                    (estudiante_id, guardado.model_dump_json(), cambio, _ahora()))
+
+
+def leer_anterior(con: sqlite3.Connection, estudiante_id: str) -> Anterior | None:
+    """El estado antes del último cambio, o None si no hay nada que deshacer."""
+    fila = con.execute("SELECT guardado, cambio FROM plan_anterior WHERE estudiante_id = ?", (estudiante_id,)).fetchone()
+    return Anterior(guardado=PlanGuardado.model_validate_json(fila["guardado"]), cambio=fila["cambio"]) if fila else None
+
+
+def borrar_anterior(con: sqlite3.Connection, estudiante_id: str) -> None:
+    """Ya se deshizo, o el plan es nuevo: no queda nada que deshacer."""
+    with con:
+        con.execute("DELETE FROM plan_anterior WHERE estudiante_id = ?", (estudiante_id,))

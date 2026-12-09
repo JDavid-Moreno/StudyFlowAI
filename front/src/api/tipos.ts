@@ -75,6 +75,8 @@ export interface Estado {
   calificacion: number | null;
   /** Sesiones del horario que el estudiante confirmó como hechas. */
   hechas: Sesion[];
+  /** El último cambio, si se puede deshacer (solo uno); null si no hay. */
+  deshacer: string | null;
 }
 
 export type TipoRespuesta =
@@ -112,6 +114,12 @@ export interface MoverCuerpo {
   hora_origen?: string | null;
 }
 
+/** Un mensaje anterior del chat de la página. Solo viaja con el mensaje actual; no se guarda en ningún lado. */
+export interface Turno {
+  rol: 'estudiante' | 'asistente';
+  texto: string;
+}
+
 export interface Lugar {
   dia: string;
   hora: string;
@@ -122,13 +130,16 @@ export interface ClienteApi {
   /** Estado guardado del estudiante (vacío si aún no tiene identificador). */
   estado(): Promise<Estado>;
   crearPlan(plan: PlanEntrada, reemplazar: boolean): Promise<Respuesta>;
-  mensaje(texto: string): Promise<Respuesta>;
+  /** `historial`: los últimos mensajes del chat, para que el asistente entienda correcciones y respuestas. */
+  mensaje(texto: string, historial?: Turno[]): Promise<Respuesta>;
   confirmar(aceptar: boolean): Promise<Respuesta>;
   mover(cuerpo: MoverCuerpo): Promise<Respuesta>;
   intercambiar(a: Lugar, b: Lugar): Promise<Respuesta>;
   noHecha(sesion: Sesion): Promise<Respuesta>;
   /** Confirma (o con hecha=false desmarca) una sesión que ya empezó. No cambia el horario. */
   marcarHecha(sesion: Sesion, hecha: boolean): Promise<Respuesta>;
+  /** Vuelve exactamente a como estaba el horario antes del último cambio. Solo un nivel. */
+  deshacer(): Promise<Respuesta>;
   /** Borra el plan, el horario y lo pendiente; el identificador se conserva. */
   eliminarPlan(): Promise<Respuesta>;
   /** Califica el plan vigente con 1 a 5 estrellas; una por plan (si ya había una, se reemplaza). */

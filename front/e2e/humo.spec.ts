@@ -122,3 +122,33 @@ test('marcar una sesión como hecha: se ve en el calendario, en el avance y en l
   await expect(sesion).not.toHaveClass(/hecha/);
   await expect(avance.getByText('🔥')).toHaveCount(0);
 });
+
+test('deshacer: un cambio desde el calendario se deshace una vez y el horario queda como estaba', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Estoy de acuerdo' }).click();
+  await page.getByRole('button', { name: 'Rellenar con un ejemplo' }).click();
+  await page.getByRole('button', { name: /Generar/ }).click();
+  const sesiones = page.locator('.sesion');
+  await sesiones.first().waitFor();
+  const deshacer = page.getByRole('button', { name: 'Deshacer último cambio' });
+  await expect(deshacer).toHaveCount(0);                                         // crear el plan no se deshace
+  const antes = await sesiones.evaluateAll((xs) => xs.map((x) => x.getAttribute('aria-label')));
+
+  // la primera sesión que tenga algún hueco libre antes de su entrega
+  for (let i = 0; i < (await sesiones.count()); i++) {
+    await sesiones.nth(i).click();
+    await page.getByRole('button', { name: 'Mover a otro día u hora' }).click();
+    if (await page.locator('.mv button').count()) break;
+    await page.keyboard.press('Escape');
+  }
+  await page.locator('.mv button').click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Mover' }).click();
+  await expect(deshacer).toBeVisible();
+  expect(await sesiones.evaluateAll((xs) => xs.map((x) => x.getAttribute('aria-label')))).not.toEqual(antes);
+
+  await deshacer.click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Deshacer' }).click();
+  await expect(page.getByText('volvió a como estaba antes del último cambio')).toBeVisible();
+  await expect(deshacer).toHaveCount(0);                                         // solo un nivel
+  expect(await sesiones.evaluateAll((xs) => xs.map((x) => x.getAttribute('aria-label')))).toEqual(antes);
+});

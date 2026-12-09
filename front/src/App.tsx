@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import logo from './assets/logo.png';
 import { api, ErrorApi, idGuardado, modoSimulado, usarId } from './api';
 import { tomarIdDeUrl } from './utils/enlace';
-import type { Bloque, DecisionVista, Estado, Opcion, Respuesta } from './api';
+import type { Bloque, DecisionVista, Estado, Opcion, Respuesta, Turno } from './api';
 import { ahoraMin, etiquetaL, fmtH, hm, hoyISO, toMin } from './utils/fechas';
 import { type Formulario, aPlanEntrada, formularioEjemplo, formularioEjemploMargen, formularioEjemploUrgente, formularioVacio, planAFormulario, validarFormulario } from './utils/formulario';
 import { esHecha, sesionesDe, yaEmpezo } from './utils/horario';
@@ -17,6 +17,8 @@ import { BotonAsistente, Chat, type MensajeChat } from './components/Asistente';
 
 /** Si es true, texto_horario se muestra en el chat: en una consulta, el horario contado por el redactor; al crear o cambiar, el mensaje de cierre. */
 const MOSTRAR_TEXTO_HORARIO = true;
+/** Mensajes anteriores del chat que viajan con cada mensaje (los mismos que la API usa). Solo viven en esta pestaña: al recargar se pierden. */
+const MAX_HISTORIAL = 7;
 
 const ir = (id: string) => document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
 const TEXTO_OPCION: Record<Opcion, string> = {
@@ -236,10 +238,13 @@ export default function App() {
   // --- Chat (POST /mensaje y POST /confirmacion) ---
   const enviar = (texto: string) =>
     unaVez(async () => {
+      const historial: Turno[] = mensajes
+        .slice(-MAX_HISTORIAL)
+        .map((m) => ({ rol: m.rol === 'usuario' ? 'estudiante' : 'asistente', texto: m.texto.slice(0, 500) }));
       setMensajes((ms) => [...ms.map((m) => (m.activa ? { ...m, activa: false } : m)), { id: ++idMensaje, rol: 'usuario', texto }]);
       setEscribiendo(true);
       try {
-        procesar(await api.mensaje(texto), 'chat');
+        procesar(await api.mensaje(texto, historial), 'chat');
       } finally {
         setEscribiendo(false);
       }
@@ -294,6 +299,18 @@ export default function App() {
         if (r.tipo !== 'marcada') return toast(r.mensaje, 'err');
       }
       toast(hecha ? `¡Bien! ${b.actividad} queda como hecha.` : `${b.actividad} ya no está marcada como hecha.`, 'ok');
+    });
+
+  /** Botón Deshacer último cambio (el calendario ya pidió confirmación). Lo que esperaba confirmación en el chat se descarta. */
+  const deshacer = () =>
+    unaVez(async () => {
+      const r = await api.deshacer();
+      if (r.tipo === 'aplicada') {
+        borrarPendiente();
+        setMensajes((ms) => ms.map((m) => (m.activa ? { ...m, activa: false } : m)));
+        setAvisos([]);
+      }
+      procesar(r, 'calendario');
     });
 
   /** Borra el plan en el servidor y deja la pantalla como la primera vez: formulario vacío y sin horario. */
@@ -382,6 +399,7 @@ export default function App() {
             onIntercambiar={intercambiar}
             onNoHecha={noHecha}
             onMarcarHecha={marcarHecha}
+            onDeshacer={deshacer}
             onEliminar={eliminar}
             onCalificar={calificar}
           />

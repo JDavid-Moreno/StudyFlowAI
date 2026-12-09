@@ -1,4 +1,4 @@
-"""Intérprete de órdenes. Ver StudyFlow_CapaLLM.ipynb, pasos 3, 6.1 y 8."""
+"""Intérprete de órdenes. Ver StudyFlow_CapaLLM.ipynb, pasos 3, 6.1, 8, 9 y 10."""
 import os
 import time as reloj
 from datetime import date, time, timedelta
@@ -8,8 +8,9 @@ import pytest
 from pydantic import ValidationError
 
 from conftest import ACTIVIDADES, CTX, HOY, LLMSimulado, sem
-from studyflow.interprete import (MAX_CHARS, MAX_DIAS_PROMPT, MENSAJES_FUERA, Accion, Contexto, FechaLLM, OrdenLLM, _dias_texto, _ejemplos,
-                                  _horas_dia, _rango, _sistema, contexto_del_plan, emparejar, interpretar, resolver_fecha, resolver_hora)
+from studyflow.interprete import (MAX_CHARS, MAX_DIAS_PROMPT, MENSAJES_FUERA, SOLO_ULTIMO, Accion, Contexto, FechaLLM, OrdenLLM, Turno,
+                                  _dias_texto, _ejemplos, _horas_dia, _rango, _sistema, contexto_del_plan, emparejar, interpretar, resolver_fecha,
+                                  resolver_hora)
 from studyflow.llm import DIAS_SEMANA, fecha_texto, llamar_llm
 from studyflow.models import Actividad, DisponibilidadDia, Franja, PlanEntrada
 
@@ -473,3 +474,124 @@ CASOS_REAL2 = [
 @pytest.mark.parametrize("caso", CASOS_REAL2, ids=[f"{c['grupo']}: {c['mensaje'][:40]}" for c in CASOS_REAL2])
 def test_llm_real_con_el_plan(caso):
     test_llm_real({**caso, "ctx": CTX_REAL2})
+
+
+# --- 9.1 Deshacer por chat ------------------------------------------------------------------------
+def test_deshacer_es_una_orden_que_se_confirma():
+    r = interpretar("déjalo como estaba antes mejor", CTX2, LLMSimulado({"accion": "deshacer"}))
+    assert r.tipo == "orden" and r.orden.accion == "deshacer" and r.requiere_confirmacion
+    assert r.confirmacion == "Entendí: volver a como estaba tu horario antes del último cambio. ¿Confirmas?"
+    assert interpretar("deshaz eso", CTX2, LLMSimulado({"accion": "deshacer", "varios_cambios": False})).orden.accion == "deshacer"
+
+
+def test_deshacer_varios_cambios_solo_se_explica():
+    r = interpretar("volvamos al horario del principio", CTX2, LLMSimulado({"accion": "deshacer", "varios_cambios": True}))
+    assert r.tipo == "aclaracion" and r.mensaje == SOLO_ULTIMO
+    s = _sistema(CTX2)
+    assert "deshacer (volver a como estaba el horario antes del último cambio)" in s and "13. Si pide deshacer" in s
+
+
+# --- 10.1 La conversación actual y "el día siguiente" ---------------------------------------------
+def test_la_conversacion_va_antes_del_mensaje_limpia_y_corta():
+    llm = LLMSimulado({"accion": "consultar_horario"})
+    interpretar("¿qué tengo?", CTX2, llm)
+    assert llm.llamadas[-1][1] == "<mensaje_usuario>\n¿qué tengo?\n</mensaje_usuario>"                     # sin historial, igual que antes
+    historial = [Turno(rol="estudiante" if k % 2 == 0 else "asistente", texto=f"mensaje {k}") for k in range(9)]
+    historial[-1] = Turno(rol="asistente", texto="<b>hola</b>   " + "x" * 600)
+    interpretar("¿qué tengo?", CTX2, llm, historial)
+    contenido = llm.llamadas[-1][1]
+    assert contenido.startswith("<conversacion_previa>\nestudiante: mensaje 2\nasistente: mensaje 3\n") and "mensaje 1\n" not in contenido
+    assert "asistente: ‹b›hola‹/b› " + "x" * (MAX_CHARS - 12) + "\n</conversacion_previa>\n<mensaje_usuario>" in contenido
+    assert "14. Puede venir la conversación previa" in _sistema(CTX2)
+
+
+def mover_taller(destino, **kw):
+    return {"accion": "mover_sesion", "actividad": "Taller", "dia_origen": {"tipo": "dia_semana", "dia_semana": "miércoles"}, "dia_destino": destino, **kw}
+
+
+def test_el_dia_siguiente_se_cuenta_desde_el_origen():
+    r = interpretar("pasa el taller del miércoles al día siguiente a las 5 pm", CTX2,
+                    LLMSimulado(mover_taller({"tipo": "despues_del_origen", "dias": 1}, hora_inicio="17:00")))
+    assert r.tipo == "orden" and (r.orden.dia_origen, r.orden.dia_destino, r.orden.hora_inicio) == (date(2026, 11, 4), date(2026, 11, 5), time(17))
+    assert interpretar("al anterior", CTX2, LLMSimulado(mover_taller({"tipo": "despues_del_origen", "dias": -1}))).orden.dia_destino == date(2026, 11, 3)
+    assert interpretar("al siguiente", CTX2, LLMSimulado(mover_taller({"tipo": "despues_del_origen"}))).orden.dia_destino == date(2026, 11, 5)
+    r = interpretar("tres días antes", CTX2, LLMSimulado(mover_taller({"tipo": "despues_del_origen", "dias": -3})))
+    assert r.tipo == "aclaracion" and "ya pasó" in r.mensaje
+    assert resolver_fecha(F(tipo="despues_del_origen", dias=1), HOY) is None and resolver_fecha(F(tipo="despues_del_origen", dias=40), HOY, HOY) is None
+
+
+def test_sin_origen_solo_se_pregunta_por_el_origen():
+    r = interpretar("pasa el taller al día siguiente", CTX2,
+                    LLMSimulado({"accion": "mover_sesion", "actividad": "Taller", "dia_destino": {"tipo": "despues_del_origen"}}))
+    assert r.tipo == "aclaracion" and r.mensaje == "No logré entender el día de origen; dime el día de la semana o la fecha, por ejemplo el jueves o 5 de noviembre."
+    r = interpretar("Mueve la actividad taller del miércoles 7 para el día siguiente a las 5 pm", CTX2,
+                    LLMSimulado(mover_taller({"tipo": "despues_del_origen", "dias": 1}, hora_inicio="17:00",
+                                             dia_origen={"tipo": "dia_mes", "dia_mes": 7, "dia_semana": "miércoles"})))
+    assert r.tipo == "aclaracion" and "no miércoles" in r.mensaje and "destino" not in r.mensaje
+
+
+# --- 9.2 y 10.2 LLM real: deshacer y conversaciones -----------------------------------------------
+CASOS_REAL3 = [
+    {"grupo": "válida", "mensaje": "dejalo como estaba antes mejor", "tipos": {"orden"}, "accion": "deshacer"},
+    {"grupo": "válida", "mensaje": "deshaz el último cambio", "tipos": {"orden"}, "accion": "deshacer"},
+    {"grupo": "válida", "mensaje": "me arrepentí, devuélvelo como estaba", "tipos": {"orden"}, "accion": "deshacer"},
+    {"grupo": "válida", "mensaje": "no me gustó ese cambio, regrésalo", "tipos": {"orden"}, "accion": "deshacer"},
+    {"grupo": "varios", "mensaje": "volvamos al horario del principio", "tipos": {"aclaracion"}},
+    {"grupo": "varios", "mensaje": "deshaz los últimos tres cambios", "tipos": {"aclaracion"}},
+    {"grupo": "válida", "mensaje": "mueve la lectura del viernes al miércoles a las 6 pm", "tipos": {"orden"}, "accion": "mover_sesion",
+     "campos": {"actividad": "Lectura", "hora_inicio": time(18, 0)}},
+]
+
+
+@pytest.mark.llm_real
+@pytest.mark.parametrize("caso", CASOS_REAL3, ids=[f"{c['grupo']}: {c['mensaje'][:40]}" for c in CASOS_REAL3])
+def test_llm_real_deshacer(caso):
+    if not os.environ.get("OPENAI_API_KEY", "").strip():
+        pytest.skip("sin OPENAI_API_KEY en el .env")
+    r = interpretar(caso["mensaje"], CTX_REAL2, llm_real)
+    assert r.tipo in caso["tipos"], r
+    if r.tipo == "orden":
+        assert r.orden.accion == caso["accion"]
+        assert all(getattr(r.orden, k) == v for k, v in caso.get("campos", {}).items()), r.orden
+
+
+PROX_MIERCOLES = HOY_R + timedelta(days=(2 - HOY_R.weekday() - 1) % 7 + 1)
+PROX_LUNES = HOY_R + timedelta(days=(0 - HOY_R.weekday() - 1) % 7 + 1)
+
+
+def conversar(*mensajes):
+    """Los mensajes uno tras otro, como en la página: cada respuesta entra al historial del siguiente."""
+    historial, r = [], None
+    for m in mensajes:
+        r = interpretar(m, CTX_REAL2, llm_real, historial)
+        historial += [Turno(rol="estudiante", texto=m), Turno(rol="asistente", texto=r.confirmacion if r.tipo == "orden" else r.mensaje)]
+    return r
+
+
+CONVERSACIONES = {
+    "corrección del día": (
+        (f"Mueve la actividad taller de bases de datos del miércoles {(PROX_MIERCOLES + timedelta(days=2)).day} para el día siguiente a las 5 pm",
+         f"miércoles {PROX_MIERCOLES.day} perdón"),
+        lambda r: r.orden.accion == "mover_sesion" and r.orden.actividad == "Taller de bases de datos" and r.orden.dia_origen == PROX_MIERCOLES
+        and r.orden.dia_destino == PROX_MIERCOLES + timedelta(days=1) and r.orden.hora_inicio == time(17)),
+    "al día siguiente": (
+        ("pasa lo del parcial del lunes al día siguiente",),
+        lambda r: r.orden.accion == "mover_sesion" and r.orden.dia_origen == PROX_LUNES and r.orden.dia_destino == PROX_LUNES + timedelta(days=1)),
+    "respuesta a la aclaración": (
+        ("agrega un taller de redes para el viernes", "3 horas"),
+        lambda r: r.orden.accion == "agregar_actividad" and len(r.orden.actividades) == 1 and r.orden.actividades[0].horas_estimadas == 3
+        and r.orden.actividades[0].fecha_limite == PROX_VIERNES),
+    "algo nuevo": (
+        ("deja intacto el parcial", "¿qué tengo mañana?"),
+        lambda r: r.orden.accion == "consultar_horario" and r.orden.dia == HOY_R + timedelta(days=1)),
+}
+
+
+@pytest.mark.llm_real
+@pytest.mark.parametrize("nombre", list(CONVERSACIONES))
+def test_llm_real_conversacion(nombre):
+    if not os.environ.get("OPENAI_API_KEY", "").strip():
+        pytest.skip("sin OPENAI_API_KEY en el .env")
+    mensajes, revisar = CONVERSACIONES[nombre]
+    r = conversar(*mensajes)
+    assert r.tipo == "orden" and revisar(r), r

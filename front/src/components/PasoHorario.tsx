@@ -27,6 +27,7 @@ interface Props {
   onIntercambiar: (a: Bloque, b: Bloque) => void;
   onNoHecha: (b: Bloque) => void;
   onMarcarHecha: (b: Bloque, hecha: boolean) => void;
+  onDeshacer: () => void;
   onEliminar: () => void;
   onCalificar: (estrellas: number) => Promise<boolean>;
 }
@@ -126,6 +127,20 @@ export function PasoHorario(p: Props) {
       contenido: <p>{b.actividad} · {etiquetaL(b.dia)} de {b.inicio} a {b.fin}. Intentaré reponer esas horas en otro hueco antes de la entrega.</p>,
       ok: 'Sí, reponerla',
       onOk: () => p.onNoHecha(b),
+    });
+
+  const pedirDeshacer = () =>
+    p.confirmar({
+      titulo: '¿Deshacer el último cambio?',
+      contenido: (
+        <>
+          <div className="cambio">{estado.deshacer}</div>
+          <p style={{ marginTop: 10 }}>Tu horario vuelve exactamente a como estaba antes de ese cambio. Solo se puede deshacer el último.</p>
+        </>
+      ),
+      ok: 'Deshacer',
+      cancelar: 'Volver',
+      onOk: p.onDeshacer,
     });
 
   const pedirEliminar = () =>
@@ -314,6 +329,16 @@ export function PasoHorario(p: Props) {
               ? 'Elige la sesión con la que quieres intercambiar. Esc para cancelar.'
               : 'Arrastra una sesión a otro día u hora y queda donde la sueltes, o encima de otra para intercambiarlas. Con un clic eliges la hora. Las sesiones con borde punteado están fijadas (las moviste tú).'}
           </div>
+          {estado.deshacer && (
+            <div className="deshacer-barra">
+              <button className="btn btn-principal btn-deshacer" onClick={pedirDeshacer} title={`Deshacer último cambio: ${estado.deshacer}`} aria-label="Deshacer último cambio">
+                <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
+                  <path d="M12 6 A7 7 0 1 1 5.94 9.5" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" />
+                  <polygon points="7.2,6 12.6,2.4 12.6,9.6" fill="currentColor" />
+                </svg>
+              </button>
+            </div>
+          )}
 
           <div className="cal-scroll">
             <div className="cal-ancho" id="cal">

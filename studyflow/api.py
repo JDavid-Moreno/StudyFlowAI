@@ -6,6 +6,7 @@ from collections import defaultdict, deque
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
+from typing import Literal
 from zoneinfo import ZoneInfo
 
 from dotenv import find_dotenv, load_dotenv
@@ -14,7 +15,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, field_validator
 
 from studyflow.asignacion import Sesion
-from studyflow.interprete import MAX_CHARS, Llamar
+from studyflow.interprete import MAX_CHARS, MAX_HISTORIAL, Llamar, Turno
 from studyflow.models import PlanEntrada
 from studyflow.ordenes import Predictor
 from studyflow.persistencia import DIAS_INACTIVO, conectar, existe_estudiante, limpiar_inactivos, registrar_visita
@@ -34,6 +35,7 @@ class Config:
     estudiantes_ip_hora: int = field(default_factory=lambda: int(os.environ.get("LIMITE_ESTUDIANTES_IP_HORA", 20)))
     llm_dia: int = field(default_factory=lambda: int(os.environ.get("LIMITE_LLM_DIA", 500)))
     dias_inactivo: int = field(default_factory=lambda: int(os.environ.get("STUDYFLOW_DIAS_INACTIVO", DIAS_INACTIVO)))
+    carpeta_front: str | None = field(default_factory=lambda: os.environ.get("STUDYFLOW_FRONT") or None)   # el front compilado (en Docker)
 
 
 # --- Cuerpos de las peticiones --------------------------------------------------------------------
@@ -42,8 +44,25 @@ class NuevoPlan(BaseModel):
     reemplazar: bool = False          # el front lo envía en true después de que el estudiante confirma el reemplazo
 
 
+class TurnoChat(BaseModel):
+    """Un mensaje anterior del chat de la página. No se guarda: solo sirve para interpretar el mensaje actual."""
+    rol: Literal["estudiante", "asistente"]
+    texto: str = ""
+
+    @field_validator("texto")
+    @classmethod
+    def cortar(cls, v: str) -> str:
+        return v[:MAX_CHARS]
+
+
 class Mensaje(BaseModel):
     texto: str = Field(min_length=1, max_length=MAX_CHARS)
+    historial: list[TurnoChat] = Field(default=[], max_length=50)   # los últimos mensajes del chat; se usan los últimos MAX_HISTORIAL
+
+    @field_validator("historial")
+    @classmethod
+    def ultimos(cls, v: list[TurnoChat]) -> list[TurnoChat]:
+        return v[-MAX_HISTORIAL:]
 
 
 class Confirmacion(BaseModel):
@@ -211,7 +230,7 @@ def crear_app(config: Config | None = None, mlp: Predictor | None = None, llamar
     @app.post("/mensaje")
     def mensaje(cuerpo: Mensaje, x_estudiante_id: str = Header()) -> Respuesta:
         with servicio(x_estudiante_id) as s:
-            return s.mensaje(x_estudiante_id, cuerpo.texto)
+            return s.mensaje(x_estudiante_id, cuerpo.texto, [Turno(rol=t.rol, texto=t.texto) for t in cuerpo.historial])
 
     @app.post("/confirmacion")
     def confirmacion(cuerpo: Confirmacion, x_estudiante_id: str = Header()) -> Respuesta:
@@ -233,6 +252,11 @@ def crear_app(config: Config | None = None, mlp: Predictor | None = None, llamar
         with servicio(x_estudiante_id) as s:
             return s.marcar_hecha(x_estudiante_id, Sesion(**cuerpo.model_dump(exclude={"hecha"})), cuerpo.hecha)
 
+    @app.post("/deshacer")
+    def deshacer(x_estudiante_id: str = Header()) -> Respuesta:
+        with servicio(x_estudiante_id) as s:
+            return s.deshacer(x_estudiante_id)
+
     @app.post("/retroalimentacion")
     def retroalimentacion(cuerpo: Calificacion, x_estudiante_id: str = Header()) -> Respuesta:
         with servicio(x_estudiante_id) as s:
@@ -242,6 +266,21 @@ def crear_app(config: Config | None = None, mlp: Predictor | None = None, llamar
     def no_hecha(cuerpo: Sesion, x_estudiante_id: str = Header()) -> Respuesta:
         with servicio(x_estudiante_id) as s:
             return s.no_hecha(x_estudiante_id, cuerpo)
+
+    # En Docker la API también sirve el front compilado, en la misma dirección: así no hace falta CORS.
+    # Se monta al final para que las rutas de la API tengan prioridad; "/" devuelve index.html.
+    if config.carpeta_front:
+        from fastapi.staticfiles import StaticFiles
+
+        class Front(StaticFiles):
+            """index.html sin caché (así el navegador ve enseguida una versión nueva); los archivos de assets/ llevan su huella en el
+            nombre, así que pueden guardarse en caché sin riesgo."""
+            async def get_response(self, path: str, scope):
+                r = await super().get_response(path, scope)
+                r.headers["Cache-Control"] = "public, max-age=31536000, immutable" if path.startswith("assets/") else "no-cache"
+                return r
+
+        app.mount("/", Front(directory=config.carpeta_front, html=True), name="front")
 
     return app
 

@@ -41,7 +41,7 @@ def test_crea_todas_las_tablas():
     """conectar crea todas las tablas del esquema."""
     tablas = {fila["name"] for fila in base().execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
     assert tablas == {"estudiantes", "planes", "actividades", "franjas", "sesiones", "resumen", "orden_pendiente", "decision_pendiente",
-                      "propuesta", "retro", "retro_actividades", "ultima_visita", "sesiones_hechas"}
+                      "propuesta", "retro", "retro_actividades", "ultima_visita", "sesiones_hechas", "plan_anterior"}
 
 
 def test_reconectar_no_borra_nada():
@@ -551,3 +551,48 @@ def test_las_hechas_sobreviven_a_guardar_el_plan():
     marcar_hecha(con, e, r.sesiones[0])
     guardar_plan(con, e, p, INICIO, r)
     assert leer_hechas(con, e, cargar_plan(con, e).horario.sesiones) == [r.sesiones[0]]
+
+
+# --- Deshacer el último cambio -------------------------------------------------------------------
+def mismo(a, b) -> bool:
+    """Igual salvo la hora en que se guardó."""
+    return a.model_dump(exclude={"actualizado_en"}) == b.model_dump(exclude={"actualizado_en"})
+
+
+def test_deshacer_vuelve_exactamente_al_estado_anterior():
+    """Se guarda la copia, se aplica el cambio, y al escribir la copia el plan queda igual que antes; luego no queda nada que deshacer."""
+    from studyflow.persistencia import PlanGuardado, borrar_anterior, guardar_anterior, leer_anterior
+    con, (p, r) = base(), ejemplo()
+    e = nuevo_estudiante(con)
+    guardar_plan(con, e, p, INICIO, r, [r.sesiones[0]])
+    antes = cargar_plan(con, e)
+    guardar_anterior(con, e, antes, "Listo: quité la primera sesión.")
+    cambiado = r.model_copy(update={"sesiones": r.sesiones[1:]})
+    guardar_plan(con, e, p, INICIO, cambiado)
+    assert not mismo(cargar_plan(con, e), antes)
+    a = leer_anterior(con, e)
+    assert a.cambio == "Listo: quité la primera sesión." and mismo(a.guardado, antes)
+    g = a.guardado
+    guardar_plan(con, e, g.plan, g.fecha_inicio, g.horario, g.fijadas)
+    borrar_anterior(con, e)
+    assert mismo(cargar_plan(con, e), antes) and cargar_plan(con, e).fijadas == [r.sesiones[0]]
+    assert leer_anterior(con, e) is None
+
+
+def test_solo_se_recuerda_el_ultimo_y_eliminar_lo_borra():
+    """Una segunda copia reemplaza la primera; eliminar el horario o borrar al estudiante la borran."""
+    from studyflow.persistencia import PlanGuardado, borrar_anterior, guardar_anterior, leer_anterior
+    con, (p, r) = base(), ejemplo()
+    e = nuevo_estudiante(con)
+    guardar_plan(con, e, p, INICIO, r)
+    guardar_anterior(con, e, cargar_plan(con, e), "primero")
+    guardar_anterior(con, e, cargar_plan(con, e), "segundo")
+    assert contar(con, "plan_anterior") == 1 and leer_anterior(con, e).cambio == "segundo"
+    guardar_plan(con, e, p, INICIO, r)                         # guardar el plan no la toca: cuelga del estudiante
+    assert leer_anterior(con, e) is not None
+    eliminar_plan(con, e)
+    assert leer_anterior(con, e) is None
+    guardar_plan(con, e, p, INICIO, r)
+    guardar_anterior(con, e, cargar_plan(con, e), "otra")
+    con.execute("DELETE FROM estudiantes WHERE id = ?", (e,))
+    assert contar(con, "plan_anterior") == 0

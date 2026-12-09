@@ -6,13 +6,14 @@ from typing import Literal
 from pydantic import BaseModel
 
 from studyflow.asignacion import ResultadoAsignacion, Sesion
-from studyflow.interprete import Llamar, Opcion, Orden, OrdenValida, contexto_del_plan, interpretar
+from studyflow.interprete import Llamar, Opcion, Orden, OrdenValida, Turno, contexto_del_plan, interpretar
 from studyflow.models import PlanEntrada
 from studyflow.ordenes import Decision, PlanVigente, Predictor, ResultadoOrden, _bloques, aplicar, crear_plan, marcar_no_hecha, \
     proponer_recorte, texto_recorte
-from studyflow.persistencia import (borrar_hechas, cargar_plan, contar_cambio, descartar_decision_pendiente, descartar_orden_pendiente,
+from studyflow.persistencia import (borrar_anterior, borrar_hechas, cargar_plan, contar_cambio, descartar_decision_pendiente, descartar_orden_pendiente,
                                     eliminar_plan, guardar_decision_pendiente, guardar_orden_pendiente, guardar_plan, guardar_propuesta,
-                                    guardar_retro, iniciar_propuesta, leer_decision_pendiente, leer_hechas, leer_propuesta, marcar_hecha,
+                                    guardar_anterior, guardar_retro, iniciar_propuesta, leer_anterior, leer_decision_pendiente, leer_hechas,
+                                    leer_propuesta, marcar_hecha,
                                     nuevo_estudiante, tomar_orden_pendiente)
 from studyflow.redactor import redactar
 from studyflow.retroalimentacion import armar_retro, propuesta
@@ -23,6 +24,9 @@ CALIFICADA = "¡Gracias! Guardé tu calificación de este horario."
 CIERRE = "Este es tu horario final. Si quieres modificar, agregar o eliminar algo, estoy listo para ayudarte."   # tras crear o cambiar: el horario ya se ve
 CREADO = "Listo, armé tu horario."
 SIN_PENDIENTE = "No tengo ningún cambio esperando tu confirmación (o pasaron más de 30 minutos). Pídemelo de nuevo."
+DESHECHO = "Listo, tu horario volvió a como estaba antes del último cambio."
+SIN_DESHACER = ("No hay un cambio para deshacer: solo puedo volver al último cambio, y ya lo deshice o todavía no has hecho ninguno. "
+                "Si quieres empezar de cero, crea tu horario de nuevo con el formulario.")
 
 
 class DecisionVista(BaseModel):
@@ -53,6 +57,7 @@ class Estado(BaseModel):
     decision: DecisionVista | None = None
     calificacion: int | None = None     # estrellas que el estudiante le dio a este plan, si ya lo calificó
     hechas: list[Sesion] = []           # sesiones que el estudiante confirmó como hechas
+    deshacer: str | None = None         # el último cambio, si se puede deshacer (solo uno)
 
 
 class Respuesta(BaseModel):
@@ -92,8 +97,10 @@ class Servicio:
         bloques = [Bloque(actividad=b[0].actividad, dia=b[0].dia, inicio=b[0].inicio, fin=b[-1].fin, fijado=any(s in g.fijadas for s in b))
                    for b in _bloques(g.horario.sesiones)]
         prop = leer_propuesta(self.con, e)
+        anterior = leer_anterior(self.con, e)
         return Estado(plan=g.plan, horario=g.horario, bloques=bloques, fijadas=g.fijadas, decision=vista,
-                      calificacion=prop.estrellas if prop else None, hechas=leer_hechas(self.con, e, g.horario.sesiones))
+                      calificacion=prop.estrellas if prop else None, hechas=leer_hechas(self.con, e, g.horario.sesiones),
+                      deshacer=anterior.cambio if anterior else None)
 
     # --- Peticiones --------------------------------------------------------------------------------
     def crear_plan(self, e: str, plan: PlanEntrada, reemplazar: bool) -> Respuesta:
@@ -105,17 +112,26 @@ class Servicio:
             descartar_orden_pendiente(self.con, e)      # hablaba del plan anterior; la decisión la reemplaza _guardar
             iniciar_propuesta(self.con, e)              # plan nuevo: espera su propuesta y su calificación
             borrar_hechas(self.con, e)
+            borrar_anterior(self.con, e)                # un plan nuevo no se deshace
         if r.tipo == "aplicada":
             r.mensaje = CREADO
-        return self._guardar(e, r)
+        return self._guardar(e, r, deshacible=False)
 
-    def mensaje(self, e: str, texto: str) -> Respuesta:
-        """Un mensaje del chat: se interpreta y, si cambia algo, queda esperando confirmación."""
+    def mensaje(self, e: str, texto: str, historial: list[Turno] | None = None) -> Respuesta:
+        """Un mensaje del chat: se interpreta (con los últimos mensajes de la página, que no se guardan) y, si cambia algo, queda esperando confirmación."""
         vigente, d = self._cargar(e)
         base = d.propuesto if d else vigente          # con una decisión abierta, las órdenes se aplican sobre el plan propuesto
-        r = interpretar(texto, contexto_del_plan(base.plan if base else None, self.ahora.date(), d.opciones if d else None), self.llamar)
+        r = interpretar(texto, contexto_del_plan(base.plan if base else None, self.ahora.date(), d.opciones if d else None), self.llamar,
+                        historial)
         if not isinstance(r, OrdenValida):
             return Respuesta(tipo=r.tipo, mensaje=r.mensaje, estado=self.estado(e))
+        if r.orden.accion == "deshacer":              # no es una orden de la capa de órdenes: la resuelve el servicio con la copia guardada
+            anterior = leer_anterior(self.con, e)
+            if anterior is None or cargar_plan(self.con, e) is None:
+                return Respuesta(tipo="rechazada", mensaje=SIN_DESHACER, estado=self.estado(e))
+            guardar_orden_pendiente(self.con, e, r.orden)
+            return Respuesta(tipo="confirmacion", estado=self.estado(e),
+                             mensaje=f"Entendí: volver a como estaba tu horario antes del último cambio ({anterior.cambio}). ¿Confirmas?")
         if not r.requiere_confirmacion or vigente is None or r.orden.accion == "crear_plan":
             return self._guardar(e, aplicar(vigente, r.orden, self.ahora, self.mlp, d))     # sin plan o desde el chat: se rechaza sin preguntar
         confirmacion = r.confirmacion
@@ -136,6 +152,8 @@ class Servicio:
         orden = tomar_orden_pendiente(self.con, e)
         if orden is None:
             return Respuesta(tipo="sin_pendiente", mensaje=SIN_PENDIENTE, estado=self.estado(e))
+        if orden.accion == "deshacer":
+            return self.deshacer(e)
         vigente, d = self._cargar(e)
         return self._guardar(e, aplicar(vigente, orden, self.ahora, self.mlp, d))
 
@@ -174,6 +192,20 @@ class Servicio:
         mensaje = f"¡Bien! Marqué la sesión de {sesion.actividad} como hecha." if hecha else f"Listo, la sesión de {sesion.actividad} ya no está marcada como hecha."
         return Respuesta(tipo="marcada", mensaje=mensaje, estado=self.estado(e))
 
+    def deshacer(self, e: str) -> Respuesta:
+        """Botón deshacer (y el chat, ya confirmado): vuelve exactamente al estado antes del último cambio. Solo un nivel."""
+        anterior = leer_anterior(self.con, e)
+        if anterior is None or cargar_plan(self.con, e) is None:
+            return Respuesta(tipo="rechazada", mensaje=SIN_DESHACER, estado=self.estado(e))
+        g = anterior.guardado
+        descartar_orden_pendiente(self.con, e)          # hablaba del horario que se deshace; guardar_plan borra también la decisión
+        guardar_plan(self.con, e, g.plan, g.fecha_inicio, g.horario, g.fijadas)
+        borrar_anterior(self.con, e)                    # deshacer otra vez no retrocede más
+        prop = leer_propuesta(self.con, e)
+        if prop is not None and (prop.propuesta is not None or prop.retro_id is not None):
+            contar_cambio(self.con, e)
+        return Respuesta(tipo="aplicada", mensaje=DESHECHO, texto_horario=CIERRE, estado=self.estado(e))
+
     def calificar(self, e: str, estrellas: int) -> Respuesta:
         """Botón ya quedó: guarda las estrellas con lo que propuso el MLP y el horario vigente, sin nombres. Una por plan: se reemplaza."""
         g = cargar_plan(self.con, e)
@@ -191,11 +223,15 @@ class Servicio:
         return Respuesta(tipo="eliminado", mensaje=ELIMINADO, estado=self.estado(e))
 
     # --- Resultado de la capa de órdenes -----------------------------------------------------------
-    def _guardar(self, e: str, r: ResultadoOrden) -> Respuesta:
-        """Guarda lo que corresponde según el resultado y, si hay horario que mostrar, lo redacta."""
+    def _guardar(self, e: str, r: ResultadoOrden, deshacible: bool = True) -> Respuesta:
+        """Guarda lo que corresponde según el resultado y, si hay horario que mostrar, lo redacta. Un cambio sobre un plan que ya existía
+        guarda antes una copia del estado, para poder deshacerlo."""
         texto = None
         if r.tipo == "aplicada":
+            previo = cargar_plan(self.con, e) if deshacible else None
             guardar_plan(self.con, e, r.vigente.plan, self.ahora.date(), r.vigente.horario, r.vigente.fijadas)
+            if previo is not None:
+                guardar_anterior(self.con, e, previo, r.mensaje)
             self._retro_al_aplicar(e, r)
             texto = CIERRE                              # el estudiante ya ve el horario: no se narra (ni se llama al LLM)
         elif r.tipo in ("decision", "pregunta"):

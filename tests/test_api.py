@@ -39,6 +39,27 @@ def test_salud_usa_la_hora_de_bogota(tmp_path):
     assert abs(hora - datetime.now(ZoneInfo("America/Bogota")).replace(tzinfo=None)) < timedelta(minutes=1)
 
 
+def test_sirve_el_front_compilado_sin_tapar_la_api(tmp_path):
+    """Con STUDYFLOW_FRONT (en Docker) "/" devuelve la página y sus archivos, y las rutas de la API siguen respondiendo JSON."""
+    front = tmp_path / "front"
+    (front / "assets").mkdir(parents=True)
+    (front / "index.html").write_text("<!doctype html><title>StudyFlow</title>")
+    (front / "assets" / "app.js").write_text("console.log(1)")
+    c, _ = cliente(tmp_path, carpeta_front=str(front))
+    with c:
+        pagina = c.get("/?id=abc")
+        assert pagina.status_code == 200 and "StudyFlow" in pagina.text and pagina.headers["content-type"].startswith("text/html")
+        assert pagina.headers["cache-control"] == "no-cache"                     # una versión nueva se ve al recargar
+        js = c.get("/assets/app.js")
+        assert js.status_code == 200 and "immutable" in js.headers["cache-control"]
+        assert c.get("/salud").json()["estado"] == "ok"
+        assert c.post("/estudiantes").status_code == 201
+        assert c.get("/no-existe.txt").status_code == 404
+    sin, _ = cliente(tmp_path)
+    with sin:
+        assert sin.get("/").status_code == 404                  # sin la variable (en local) no se sirve nada en "/"
+
+
 def test_identificador_desconocido_o_ausente(tmp_path):
     """Un identificador que no existe da 404 (el front pide otro) y sin encabezado la petición es inválida (422)."""
     c, _ = cliente(tmp_path)
@@ -46,7 +67,7 @@ def test_identificador_desconocido_o_ausente(tmp_path):
         assert c.get("/estado", headers={"X-Estudiante-Id": "no-existe"}).status_code == 404
         assert c.get("/estado").status_code == 422
         h = nuevo(c)
-        assert c.get("/estado", headers=h).json() == {"plan": None, "horario": None, "bloques": [], "fijadas": [], "decision": None, "calificacion": None, "hechas": []}
+        assert c.get("/estado", headers=h).json() == {"plan": None, "horario": None, "bloques": [], "fijadas": [], "decision": None, "calificacion": None, "hechas": [], "deshacer": None}
 
 
 def test_flujo_completo_por_http(tmp_path):
@@ -100,7 +121,7 @@ def test_retroalimentacion_por_http(tmp_path):
 
 
 def test_mover_y_no_hecha_por_http(tmp_path):
-    """Mover desde el calendario fija la sesión; una hora fuera de la rejilla de 30 min se rechaza (422); una sesión futura no se marca hecha ni no hecha."""
+    """Mover desde el calendario fija la sesión; una hora fuera de la rejilla de 30 min se rechaza (422); una sesión futura no se marca hecha ni no hecha; el cambio se deshace una vez."""
     c, _ = cliente(tmp_path)
     with c:
         h = nuevo(c)
@@ -118,6 +139,24 @@ def test_mover_y_no_hecha_por_http(tmp_path):
         marca = c.post("/sesiones/hecha", json={**futura, "hecha": True}, headers=h).json()
         assert marca["tipo"] == "rechazada" and marca["estado"]["hechas"] == []                     # tampoco se marca como hecha
         assert c.post("/sesiones/hecha", json={"actividad": "Taller"}, headers=h).status_code == 422
+        assert r["estado"]["deshacer"] == r["mensaje"]                                          # el mover de arriba quedó para deshacer
+        d = c.post("/deshacer", headers=h).json()
+        assert d["tipo"] == "aplicada" and d["estado"]["deshacer"] is None
+        assert c.post("/deshacer", headers=h).json()["tipo"] == "rechazada"                     # solo un nivel
+
+
+def test_el_historial_llega_al_interprete_cortado(tmp_path):
+    """El chat manda sus últimos mensajes: se usan los últimos 7, cada uno de hasta 500 caracteres, y no se guardan."""
+    c, llm = cliente(tmp_path, {"accion": "consultar_horario"})
+    with c:
+        h = nuevo(c)
+        c.post("/plan", json={"plan": plan_json()}, headers=h)
+        historial = [{"rol": "estudiante", "texto": f"m{k}"} for k in range(10)] + [{"rol": "asistente", "texto": "y" * 900}]
+        r = c.post("/mensaje", json={"texto": "¿qué tengo?", "historial": historial}, headers=h)
+        assert r.status_code == 200
+        contenido = next(x for x, n in zip(llm.contenidos, llm.llamadas) if n == "OrdenLLM")
+        assert "estudiante: m3\n" not in contenido and "estudiante: m4\n" in contenido and "y" * 500 + "\n</conversacion_previa>" in contenido
+        assert c.post("/mensaje", json={"texto": "hola", "historial": [{"rol": "sistema", "texto": "x"}]}, headers=h).status_code == 422
 
 
 def test_mensaje_vacio_o_largo_se_rechaza_sin_llamar_al_llm(tmp_path):

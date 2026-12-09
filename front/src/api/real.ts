@@ -2,9 +2,10 @@
 // El identificador del estudiante se crea con POST /estudiantes la primera vez que hace falta,
 // se guarda en el navegador y viaja en el encabezado X-Estudiante-Id.
 
-import type { ClienteApi, Estado, Lugar, MoverCuerpo, PlanEntrada, Respuesta, Sesion } from './tipos';
+import type { ClienteApi, Estado, Lugar, MoverCuerpo, PlanEntrada, Respuesta, Sesion, Turno } from './tipos';
 import { ErrorApi } from './tipos';
 
+// En Docker el front se compila con VITE_API_URL=/ : la API está en la misma dirección que la página.
 const URL_BASE: string = (import.meta.env.VITE_API_URL ?? 'http://localhost:8000').replace(/\/$/, '');
 const CLAVE_ID = 'studyflow.estudiante_id';
 
@@ -56,6 +57,7 @@ export function normalizarEstado(e: Estado): Estado {
     bloques: e.bloques.map(normSesion),
     fijadas: e.fijadas.map(normSesion),
     hechas: (e.hechas ?? []).map(normSesion),
+    deshacer: e.deshacer ?? null,
   };
 }
 const normRespuesta = (r: Respuesta): Respuesta => ({ ...r, estado: normalizarEstado(r.estado) });
@@ -105,7 +107,7 @@ async function accion(ruta: string, cuerpo: unknown, metodo: 'POST' | 'DELETE' =
   return normRespuesta(await pedir<Respuesta>(metodo, ruta, cuerpo, id));
 }
 
-const VACIO: Estado = { plan: null, horario: null, bloques: [], fijadas: [], decision: null, calificacion: null, hechas: [] };
+const VACIO: Estado = { plan: null, horario: null, bloques: [], fijadas: [], decision: null, calificacion: null, hechas: [], deshacer: null };
 
 export const apiReal: ClienteApi = {
   async estado() {
@@ -114,12 +116,13 @@ export const apiReal: ClienteApi = {
     return normalizarEstado(await pedir<Estado>('GET', '/estado', undefined, id));
   },
   crearPlan: (plan: PlanEntrada, reemplazar: boolean) => accion('/plan', { plan, reemplazar }),
-  mensaje: (texto: string) => accion('/mensaje', { texto }),
+  mensaje: (texto: string, historial: Turno[] = []) => accion('/mensaje', { texto, historial }),
   confirmar: (aceptar: boolean) => accion('/confirmacion', { aceptar }),
   mover: (c: MoverCuerpo) => accion('/sesiones/mover', c),
   intercambiar: (a: Lugar, b: Lugar) => accion('/sesiones/intercambiar', { a, b }),
   eliminarPlan: () => accion('/plan', undefined, 'DELETE'),
   calificar: (estrellas: number) => accion('/retroalimentacion', { estrellas }),
   noHecha: (s: Sesion) => accion('/sesiones/no-hecha', { actividad: s.actividad, dia: s.dia, inicio: s.inicio, fin: s.fin }),
+  deshacer: () => accion('/deshacer', undefined),
   marcarHecha: (s: Sesion, hecha: boolean) => accion('/sesiones/hecha', { actividad: s.actividad, dia: s.dia, inicio: s.inicio, fin: s.fin, hecha }),
 };
