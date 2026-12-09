@@ -1,0 +1,40 @@
+# Lo que NO entra a la imagen. Solo hacen falta: pyproject.toml, uv.lock, README.md, studyflow/, modelos/ y front/.
+
+# Secretos y datos de estudiantes
+.env
+.env.*
+docker.env
+*.db
+*.db-journal
+
+# Entornos y cachés
+.venv/
+**/__pycache__/
+**/*.pyc
+.pytest_cache/
+.idea/
+.vscode/
+.git/
+.gitignore
+**/.DS_Store
+
+# Lo que no usa la API
+notebooks/
+data/
+docs/
+tests/
+generar_dataset*.py
+*.pdf
+Claude outputs/
+modelos/*.keras
+
+# Front: se instala y compila dentro de la imagen
+front/node_modules/
+front/dist/
+front/test-results/
+front/playwright-report/
+front/.env*
+
+# Archivos de Docker
+Dockerfile
+.dockerignore

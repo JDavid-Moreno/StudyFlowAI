@@ -13,6 +13,21 @@ export interface Contexto {
 export const yaEmpezo = (s: { dia: string; inicio: string }, hoy: string, ahora: number) =>
   s.dia < hoy || (s.dia === hoy && toMin(s.inicio) < ahora);
 
+/** Las sesiones del horario que forman el bloque (un bloque une sesiones seguidas de la misma actividad). */
+export const sesionesDe = (estado: Estado, b: Sesion): Sesion[] =>
+  (estado.horario?.sesiones ?? []).filter(
+    (s) => s.actividad === b.actividad && s.dia === b.dia && toMin(s.inicio) >= toMin(b.inicio) && toMin(s.fin) <= toMin(b.fin),
+  );
+
+export const esHecha = (estado: Estado, s: Sesion) =>
+  estado.hechas.some((h) => h.actividad === s.actividad && h.dia === s.dia && hm(h.inicio) === hm(s.inicio));
+
+/** Un bloque está hecho cuando ya empezó y todas sus sesiones empezadas están confirmadas. */
+export function bloqueHecho(estado: Estado, b: Bloque, hoy: string, ahora: number): boolean {
+  const empezadas = sesionesDe(estado, b).filter((s) => yaEmpezo(s, hoy, ahora));
+  return empezadas.length > 0 && empezadas.every((s) => esHecha(estado, s));
+}
+
 export const claveBloque = (b: Sesion) => `${b.actividad}|${b.dia}|${hm(b.inicio)}`;
 export const duracion = (b: Sesion) => toMin(b.fin) - toMin(b.inicio);
 export const fechaLimite = (plan: PlanEntrada, actividad: string) =>

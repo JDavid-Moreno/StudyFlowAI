@@ -1,19 +1,24 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import logo from './assets/logo.png';
-import { api, ErrorApi } from './api';
-import type { Bloque, DecisionVista, Estado, Opcion, Respuesta } from './api';
+import { api, ErrorApi, idGuardado, modoSimulado, usarId } from './api';
+import { tomarIdDeUrl } from './utils/enlace';
+import type { Bloque, DecisionVista, Estado, Opcion, Respuesta, Turno } from './api';
 import { ahoraMin, etiquetaL, fmtH, hm, hoyISO, toMin } from './utils/fechas';
-import { type Formulario, aPlanEntrada, formularioEjemplo, formularioVacio, planAFormulario, validarFormulario } from './utils/formulario';
-import { yaEmpezo } from './utils/horario';
+import { type Formulario, aPlanEntrada, formularioEjemplo, formularioEjemploMargen, formularioEjemploUrgente, formularioVacio, planAFormulario, validarFormulario } from './utils/formulario';
+import { esHecha, sesionesDe, yaEmpezo } from './utils/horario';
 import { borrarPendiente, guardarPendiente, leerPendiente } from './utils/pendiente';
 import { type DatosModal, Modal, Toasts, useToasts } from './components/Avisos';
 import { PasoDisponibilidad } from './components/PasoDisponibilidad';
 import { PasoActividades } from './components/PasoActividades';
 import { PasoHorario } from './components/PasoHorario';
+import { InterruptorTema } from './components/Tema';
+import { AvisoPrivacidad, TextoPrivacidad, avisoAceptado } from './components/AvisoPrivacidad';
 import { BotonAsistente, Chat, type MensajeChat } from './components/Asistente';
 
-/** Si es true, el horario contado por el redactor (texto_horario) se muestra en el chat al consultar, crear el plan o aplicar un cambio del chat. */
+/** Si es true, texto_horario se muestra en el chat: en una consulta, el horario contado por el redactor; al crear o cambiar, el mensaje de cierre. */
 const MOSTRAR_TEXTO_HORARIO = true;
+/** Mensajes anteriores del chat que viajan con cada mensaje (los mismos que la API usa). Solo viven en esta pestaña: al recargar se pierden. */
+const MAX_HISTORIAL = 7;
 
 const ir = (id: string) => document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
 const TEXTO_OPCION: Record<Opcion, string> = {
@@ -44,6 +49,8 @@ export default function App() {
   const [burbuja, setBurbuja] = useState(true);
   const [modal, setModal] = useState<DatosModal | null>(null);
   const { toasts, toast } = useToasts();
+  const [privacidad, setPrivacidad] = useState(avisoAceptado);
+  const [resaltarAviso, setResaltarAviso] = useState(false);
   const ocupado = useRef(false);
 
   const hayPlan = !!estado?.plan;
@@ -63,7 +70,7 @@ export default function App() {
       if (e instanceof ErrorApi && e.status === 404)
         return setModal({
           titulo: 'No encontramos tu sesión',
-          contenido: <p>El identificador que guardaba este navegador ya no existe en el servidor, así que el horario anterior no se puede recuperar. Empezaremos de nuevo con un identificador nuevo.</p>,
+          contenido: <p>El identificador que guardaba este navegador ya no existe en el servidor (los horarios sin uso se borran a los 7 días), así que el horario anterior no se puede recuperar. Empezaremos de nuevo con un identificador nuevo.</p>,
           ok: 'Entendido',
           soloOk: true,
           onOk: reiniciarTodo,
@@ -77,6 +84,29 @@ export default function App() {
   // Al abrir la página: estado guardado, decisión pendiente y confirmación pendiente.
   useEffect(() => {
     let vivo = true;
+    // Enlace de "Seguir en otro dispositivo" (?id=...): se adopta ese identificador; si este navegador ya tenía otro, se pregunta.
+    const idUrl = modoSimulado ? null : tomarIdDeUrl();
+    if (idUrl === '') toast('El enlace que abriste no es válido. Pídelo de nuevo en el dispositivo donde creaste tu horario.', 'warn');
+    else if (idUrl) {
+      const actual = idGuardado();
+      if (!actual || actual === idUrl) usarId(idUrl);
+      else
+        setModal({
+          titulo: '¿Abrir el horario del enlace?',
+          contenido: (
+            <p>
+              Este navegador ya tiene otro horario. Si abres el del enlace, aquí verás ese y dejarás de ver el actual (no se borra de inmediato,
+              pero solo podrás volver a él con su propio enlace).
+            </p>
+          ),
+          ok: 'Abrir el del enlace',
+          cancelar: 'Quedarme con el actual',
+          onOk: () => {
+            usarId(idUrl);
+            location.reload();
+          },
+        });
+    }
     api
       .estado()
       .then((e) => {
@@ -92,7 +122,10 @@ export default function App() {
         if (inicial.length) setMensajes(inicial);
       })
       .catch((e) => {
-        if (vivo && !(e instanceof ErrorApi && e.status === 404)) manejarError(e); // un 404 al abrir solo significa empezar de cero
+        if (!vivo) return;
+        if (e instanceof ErrorApi && e.status === 404)        // un 404 al abrir: el horario se borró por inactividad; se empieza de cero
+          toast('Tu horario anterior se eliminó porque pasaron 7 días sin usar la página. Crea uno nuevo cuando quieras.', 'warn');
+        else manejarError(e);
       });
     return () => {
       vivo = false;
@@ -188,6 +221,11 @@ export default function App() {
     });
 
   const generar = () => {
+    if (!privacidad) {
+      setResaltarAviso(true);
+      setTimeout(() => setResaltarAviso(false), 1600);
+      return toast('Para crear tu horario, primero acepta el aviso de privacidad (abajo).', 'warn');
+    }
     const e = validarFormulario(form, hoy);
     setErrores(e);
     if (e.length) {
@@ -200,10 +238,13 @@ export default function App() {
   // --- Chat (POST /mensaje y POST /confirmacion) ---
   const enviar = (texto: string) =>
     unaVez(async () => {
+      const historial: Turno[] = mensajes
+        .slice(-MAX_HISTORIAL)
+        .map((m) => ({ rol: m.rol === 'usuario' ? 'estudiante' : 'asistente', texto: m.texto.slice(0, 500) }));
       setMensajes((ms) => [...ms.map((m) => (m.activa ? { ...m, activa: false } : m)), { id: ++idMensaje, rol: 'usuario', texto }]);
       setEscribiendo(true);
       try {
-        procesar(await api.mensaje(texto), 'chat');
+        procesar(await api.mensaje(texto, historial), 'chat');
       } finally {
         setEscribiendo(false);
       }
@@ -246,14 +287,68 @@ export default function App() {
       }
     });
 
+  /** Botones ✓ y ↺: confirma (o desmarca) las sesiones empezadas del bloque, una a la vez. No cambia el horario. */
+  const marcarHecha = (b: Bloque, hecha: boolean) =>
+    unaVez(async () => {
+      if (!estado) return;
+      const sesiones = sesionesDe(estado, b).filter((s) => yaEmpezo(s, hoy, ahoraMin()) && esHecha(estado, s) !== hecha);
+      if (!sesiones.length) return toast('Solo puedes marcar como hecha una sesión que ya empezó.', 'warn');
+      for (const s of sesiones) {
+        const r = await api.marcarHecha(s, hecha);
+        setEstado(r.estado);
+        if (r.tipo !== 'marcada') return toast(r.mensaje, 'err');
+      }
+      toast(hecha ? `¡Bien! ${b.actividad} queda como hecha.` : `${b.actividad} ya no está marcada como hecha.`, 'ok');
+    });
+
+  /** Botón Deshacer último cambio (el calendario ya pidió confirmación). Lo que esperaba confirmación en el chat se descarta. */
+  const deshacer = () =>
+    unaVez(async () => {
+      const r = await api.deshacer();
+      if (r.tipo === 'aplicada') {
+        borrarPendiente();
+        setMensajes((ms) => ms.map((m) => (m.activa ? { ...m, activa: false } : m)));
+        setAvisos([]);
+      }
+      procesar(r, 'calendario');
+    });
+
+  /** Borra el plan en el servidor y deja la pantalla como la primera vez: formulario vacío y sin horario. */
+  /** Botón ya quedó: guarda las estrellas (POST /retroalimentacion). Devuelve si se guardaron. */
+  const calificar = async (estrellas: number) => {
+    let ok = false;
+    await unaVez(async () => {
+      const r = await api.calificar(estrellas);
+      setEstado(r.estado);
+      ok = r.tipo === 'calificada';
+      if (!ok) toast(r.mensaje, 'warn');
+    });
+    return ok;
+  };
+
+  const eliminar = () =>
+    unaVez(async () => {
+      const r = await api.eliminarPlan();
+      reiniciarTodo();
+      setEstado(r.estado);
+      setForm(formularioVacio(hoy));
+      setErrores([]);
+      setVersionPlan((v) => v + 1);
+      toast(r.mensaje, 'ok');
+      ir('s-disp');
+    });
+
   return (
     <>
       <div className={`progreso ${trabajando ? 'on' : ''}`} aria-hidden="true" />
       <header>
         <div className="contenedor nav">
-          <div className="logo">
-            <img src={logo} alt="Logo de StudyFlow AI" />
-            StudyFlow <span>AI</span>
+          <div className="nav-izq">
+            <InterruptorTema />
+            <div className="logo">
+              <img src={logo} alt="Logo de StudyFlow AI" />
+              StudyFlow <span>AI</span>
+            </div>
           </div>
           <div className="pasos">
             <div className="activo" onClick={() => ir('s-disp')}>1. Disponibilidad</div>
@@ -280,6 +375,14 @@ export default function App() {
             setForm(formularioEjemplo(hoy));
             setErrores([]);
           }}
+          onEjemploMargen={() => {
+            setForm(formularioEjemploMargen(hoy));
+            setErrores([]);
+          }}
+          onEjemploUrgente={() => {
+            setForm(formularioEjemploUrgente(hoy));
+            setErrores([]);
+          }}
         />
         <PasoActividades form={form} setForm={setForm} hoy={hoy} errores={errores} hayPlan={hayPlan} generando={generando} onGenerar={generar} />
         {estado?.plan && (
@@ -295,6 +398,10 @@ export default function App() {
             onMover={mover}
             onIntercambiar={intercambiar}
             onNoHecha={noHecha}
+            onMarcarHecha={marcarHecha}
+            onDeshacer={deshacer}
+            onEliminar={eliminar}
+            onCalificar={calificar}
           />
         )}
       </main>
@@ -323,7 +430,16 @@ export default function App() {
       <Toasts toasts={toasts} />
       <Modal datos={modal} cerrar={() => setModal(null)} />
 
-      <footer>StudyFlow AI · PTIA 2026-2</footer>
+      <footer>
+        StudyFlow AI · PTIA 2026-2 ·{' '}
+        <button
+          className="link-privacidad"
+          onClick={() => setModal({ titulo: 'Aviso de privacidad', contenido: <TextoPrivacidad />, ok: 'Cerrar', soloOk: true, onOk: () => {} })}
+        >
+          Aviso de privacidad
+        </button>
+      </footer>
+      {!privacidad && <AvisoPrivacidad onAceptar={() => setPrivacidad(true)} resaltar={resaltarAviso} />}
     </>
   );
 }

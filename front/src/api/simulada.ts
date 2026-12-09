@@ -8,7 +8,10 @@ import { DIASL, ahoraMin, etiqueta, etiquetaL, fecha, fmtH, hm, hoyISO, sumaDias
 import { type Contexto, agrupar, duracion, razonDia, razonIntercambio, razonNoCabe, yaEmpezo } from '../utils/horario';
 
 const AVISO_REEMPLAZO = 'Ya tienes un plan. Si creas uno nuevo, el anterior y sus cambios se eliminarán. ¿Quieres continuar?';
+const ELIMINADO = 'Listo, eliminé tu horario. Cuando quieras, crea uno nuevo con el formulario.';
 const SIN_PENDIENTE = 'No tengo ningún cambio esperando tu confirmación (o pasaron más de 30 minutos). Pídemelo de nuevo.';
+const DESHECHO = 'Listo, tu horario volvió a como estaba antes del último cambio.';
+const SIN_DESHACER = 'No hay un cambio para deshacer: solo puedo volver al último cambio, y ya lo deshice o todavía no has hecho ninguno. Si quieres empezar de cero, crea tu horario de nuevo con el formulario.';
 const PESO = { alta: 0, media: 1, baja: 2 } as const;
 
 interface Propuesta {
@@ -23,6 +26,12 @@ let bloques: Bloque[] = [];
 let decision: (DecisionVista & { propuesta: Propuesta; esperaApertura: boolean }) | null = null;
 let pendiente: { propuesta: Propuesta; texto: string } | null = null;
 let marcas: number[] = [];
+let calificacion: number | null = null;
+/** Sesiones confirmadas como hechas, por actividad|día|inicio. */
+let hechas = new Set<string>();
+const claveH = (s: Sesion) => `${s.actividad}|${s.dia}|${s.inicio}`;
+/** Cómo estaba el horario antes del último cambio (solo uno), como la API. */
+let anterior: { plan: PlanEntrada; bloques: Bloque[]; cambio: string } | null = null;
 
 const espera = (ms = 700) => new Promise((r) => setTimeout(r, ms + Math.random() * 300));
 const ctx = (p = plan!, b = bloques): Contexto => ({ plan: p, bloques: b, hoy: hoyISO(), ahora: ahoraMin() });
@@ -57,6 +66,9 @@ function estado(): Estado {
     bloques: bloques.map((b) => ({ ...b })),
     fijadas: bloques.filter((b) => b.fijado).map(({ actividad, dia, inicio, fin }) => ({ actividad, dia, inicio, fin })),
     decision: decision ? { opciones: decision.opciones, faltan_horas: decision.faltan_horas, fecha_critica: decision.fecha_critica } : null,
+    calificacion,
+    hechas: bloques.filter((b) => hechas.has(claveH(b))).map(({ actividad, dia, inicio, fin }) => ({ actividad, dia, inicio, fin })),
+    deshacer: plan && anterior ? anterior.cambio : null,
   };
 }
 
@@ -175,6 +187,9 @@ export const apiSimulada: ClienteApi = {
     bloques = pr.bloques;
     decision = null;
     pendiente = null;
+    calificacion = null;
+    hechas = new Set();
+    anterior = null;
     const top = [...p.actividades].sort((a, b) => PESO[a.prioridad] - PESO[b.prioridad] || a.fecha_limite.localeCompare(b.fecha_limite))[0];
     const avisos = pr.faltan.map((f) => `"${f.actividad}": no cupieron ${f.min / 60} h antes de su entrega.`);
     return resp(
@@ -326,12 +341,56 @@ export const apiSimulada: ClienteApi = {
     return resp('aplicada', `Listo, intercambié "${a.actividad}" y "${b.actividad}". Las dos quedan fijadas.`);
   },
 
+  async eliminarPlan() {
+    limitar();
+    await espera(500);
+    plan = null;
+    bloques = [];
+    decision = null;
+    pendiente = null;
+    calificacion = null;
+    hechas = new Set();
+    anterior = null;
+    return resp('eliminado', ELIMINADO);
+  },
+
+  async marcarHecha(s: Sesion, hecha: boolean) {
+    limitar();
+    await espera(300);
+    if (!bloques.some((b) => claveH(b) === claveH(s))) return resp('rechazada', 'Esa sesión no está en tu horario.');
+    if (!yaEmpezo(s, hoyISO(), ahoraMin())) return resp('rechazada', 'Solo puedes marcar como hecha una sesión que ya empezó.');
+    if (hecha) hechas.add(claveH(s));
+    else hechas.delete(claveH(s));
+    return resp('marcada', hecha ? `¡Bien! Marqué la sesión de ${s.actividad} como hecha.` : `Listo, la sesión de ${s.actividad} ya no está marcada como hecha.`);
+  },
+
+  async deshacer() {
+    limitar();
+    await espera(400);
+    if (!plan || !anterior) return resp('rechazada', SIN_DESHACER);
+    plan = anterior.plan;
+    bloques = anterior.bloques;
+    anterior = null;
+    decision = null;
+    pendiente = null;
+    return resp('aplicada', DESHECHO);
+  },
+
+  async calificar(estrellas) {
+    limitar();
+    await espera(400);
+    if (!plan) return resp('rechazada', 'Todavía no tienes un horario para calificar.');
+    calificacion = estrellas;
+    return resp('calificada', '¡Gracias! Guardé tu calificación de este horario.');
+  },
+
   async noHecha(s: Sesion) {
     limitar();
     await espera(500);
     // Igual que la API: solo una sesión del horario que ya empezó.
     const b = bloques.find((x) => x.actividad === s.actividad && x.dia === s.dia && toMin(s.inicio) >= toMin(x.inicio) && toMin(s.fin) <= toMin(x.fin));
     if (!b || !yaEmpezo(s, hoyISO(), ahoraMin())) return resp('rechazada', 'Solo puedes marcar como no hecha una sesión de tu horario que ya pasó.');
+    hechas.delete(claveH(s));
     const d = toMin(s.fin) - toMin(s.inicio);
     const resto0 = [
       { ...b, fin: s.inicio },
@@ -355,3 +414,18 @@ export const apiSimulada: ClienteApi = {
     ]);
   },
 };
+
+/** Un cambio aplicado sobre un plan que ya existía guarda antes cómo estaba, para poder deshacerlo (como la API). */
+function conDeshacer<A extends unknown[]>(f: (...a: A) => Promise<Respuesta>) {
+  return async (...a: A): Promise<Respuesta> => {
+    const antes = plan ? { plan, bloques: bloques.map((b) => ({ ...b })) } : null;
+    const r = await f(...a);
+    if (r.tipo !== 'aplicada' || !antes) return r;
+    anterior = { ...antes, cambio: r.mensaje };
+    return { ...r, estado: estado() };
+  };
+}
+apiSimulada.confirmar = conDeshacer(apiSimulada.confirmar);
+apiSimulada.mover = conDeshacer(apiSimulada.mover);
+apiSimulada.intercambiar = conDeshacer(apiSimulada.intercambiar);
+apiSimulada.noHecha = conDeshacer(apiSimulada.noHecha);

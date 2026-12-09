@@ -1,4 +1,4 @@
-"""Persistencia con SQLite (esquema, plan y horario, orden y decisión pendientes). Ver StudyFlow_Persistencia.ipynb."""
+"""Persistencia con SQLite (esquema, plan y horario, orden y decisión pendientes, retroalimentación, inactivos, sesiones hechas, deshacer). Ver StudyFlow_Persistencia.ipynb."""
 import sqlite3
 import uuid
 from datetime import date, datetime, timedelta
@@ -9,6 +9,7 @@ from studyflow.asignacion import ResultadoAsignacion, Sesion
 from studyflow.interprete import Orden
 from studyflow.models import PlanEntrada
 from studyflow.ordenes import Decision
+from studyflow.retroalimentacion import Propuesta, Retro
 
 ESQUEMA = """
 CREATE TABLE IF NOT EXISTS estudiantes (
@@ -75,6 +76,76 @@ CREATE TABLE IF NOT EXISTS decision_pendiente (
     estudiante_id TEXT PRIMARY KEY REFERENCES estudiantes(id) ON DELETE CASCADE,
     decision      TEXT NOT NULL,
     creada_en     TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS ultima_visita (
+    estudiante_id TEXT PRIMARY KEY REFERENCES estudiantes(id) ON DELETE CASCADE,
+    visto_en      TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS sesiones_hechas (
+    estudiante_id TEXT NOT NULL REFERENCES estudiantes(id) ON DELETE CASCADE,
+    dia           TEXT NOT NULL,
+    inicio        TEXT NOT NULL,
+    fin           TEXT NOT NULL,
+    actividad     TEXT NOT NULL,
+    PRIMARY KEY (estudiante_id, dia, inicio)
+);
+
+CREATE TABLE IF NOT EXISTS plan_anterior (
+    estudiante_id TEXT PRIMARY KEY REFERENCES estudiantes(id) ON DELETE CASCADE,
+    guardado      TEXT NOT NULL,
+    cambio        TEXT NOT NULL,
+    creado_en     TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS propuesta (
+    estudiante_id TEXT PRIMARY KEY REFERENCES estudiantes(id) ON DELETE CASCADE,
+    datos         TEXT,                                -- la Propuesta en JSON; NULL hasta que el plan nuevo se asigna
+    cambios       INTEGER NOT NULL DEFAULT 0,          -- cambios aplicados después de crear el plan
+    retro_id      TEXT                                 -- la calificación de este plan, si ya la dio
+);
+
+CREATE TABLE IF NOT EXISTS retro (
+    id                TEXT PRIMARY KEY,                -- sin estudiante: no se puede ligar a nadie
+    creado_en         TEXT NOT NULL,
+    estrellas         INTEGER NOT NULL CHECK (estrellas BETWEEN 1 AND 5),
+    modelo            TEXT NOT NULL,
+    dia_semana        INTEGER NOT NULL CHECK (dia_semana BETWEEN 0 AND 6),
+    n_actividades     INTEGER NOT NULL,
+    duracion_sesion   INTEGER NOT NULL,
+    max_horas_dia     REAL,
+    horas_disponibles REAL NOT NULL,
+    cambios           INTEGER,
+    fijadas           INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS retro_actividades (
+    retro_id          TEXT NOT NULL REFERENCES retro(id) ON DELETE CASCADE,
+    posicion          INTEGER NOT NULL,
+    prioridad         TEXT NOT NULL CHECK (prioridad IN ('baja', 'media', 'alta')),
+    dificultad        TEXT NOT NULL CHECK (dificultad IN ('baja', 'media', 'alta')),
+    urgente           INTEGER,
+    en_propuesta      INTEGER NOT NULL,
+    en_final          INTEGER NOT NULL,
+    x_dias            REAL,
+    x_horas           REAL,
+    x_ventana         REAL,
+    x_carga           REAL,
+    prioridad_mlp     REAL,
+    perfil_1          REAL,
+    perfil_2          REAL,
+    perfil_3          REAL,
+    propuesto_1       REAL,
+    propuesto_2       REAL,
+    propuesto_3       REAL,
+    final_1           REAL,
+    final_2           REAL,
+    final_3           REAL,
+    horas_solicitadas REAL,
+    horas_asignadas   REAL,
+    estado            TEXT,
+    PRIMARY KEY (retro_id, posicion)
 );
 """
 
@@ -175,6 +246,17 @@ VIGENCIA_ORDEN = timedelta(minutes=30)
 VIGENCIA_DECISION = timedelta(minutes=30)
 
 
+def eliminar_plan(con: sqlite3.Connection, estudiante_id: str) -> None:
+    """Borra el plan, el horario y todo lo pendiente del estudiante; el estudiante (su identificador) se conserva."""
+    with con:
+        con.execute("DELETE FROM planes WHERE estudiante_id = ?", (estudiante_id,))
+        con.execute("DELETE FROM decision_pendiente WHERE estudiante_id = ?", (estudiante_id,))
+        con.execute("DELETE FROM orden_pendiente WHERE estudiante_id = ?", (estudiante_id,))
+        con.execute("DELETE FROM propuesta WHERE estudiante_id = ?", (estudiante_id,))
+        con.execute("DELETE FROM sesiones_hechas WHERE estudiante_id = ?", (estudiante_id,))
+        con.execute("DELETE FROM plan_anterior WHERE estudiante_id = ?", (estudiante_id,))
+
+
 def guardar_orden_pendiente(con: sqlite3.Connection, estudiante_id: str, orden: Orden) -> None:
     """Guarda la orden que espera confirmación; si ya había otra, la reemplaza."""
     with con:
@@ -215,3 +297,141 @@ def descartar_decision_pendiente(con: sqlite3.Connection, estudiante_id: str) ->
     """Borra la decisión pendiente porque el estudiante canceló el cambio."""
     with con:
         con.execute("DELETE FROM decision_pendiente WHERE estudiante_id = ?", (estudiante_id,))
+
+
+# --- Retroalimentación (paso 8) -------------------------------------------------------------------
+
+class PropuestaGuardada(BaseModel):
+    """La propuesta del plan vigente, cuántos cambios lleva y su calificación, si ya la tiene."""
+
+    propuesta: Propuesta | None
+    cambios: int
+    retro_id: str | None
+    estrellas: int | None
+
+
+def iniciar_propuesta(con: sqlite3.Connection, estudiante_id: str) -> None:
+    """Un plan nuevo: borra la propuesta y el vínculo con la calificación del anterior y deja la fila esperando la primera asignación."""
+    with con:
+        con.execute("INSERT OR REPLACE INTO propuesta VALUES (?, NULL, 0, NULL)", (estudiante_id,))
+
+
+def leer_propuesta(con: sqlite3.Connection, estudiante_id: str) -> PropuestaGuardada | None:
+    """La propuesta del estudiante con su calificación, o None si no hay fila (plan anterior a la retroalimentación o sin plan)."""
+    fila = con.execute("SELECT p.datos, p.cambios, p.retro_id, r.estrellas FROM propuesta p LEFT JOIN retro r ON r.id = p.retro_id "
+                       "WHERE p.estudiante_id = ?", (estudiante_id,)).fetchone()
+    if fila is None:
+        return None
+    return PropuestaGuardada(propuesta=Propuesta.model_validate_json(fila["datos"]) if fila["datos"] else None,
+                             cambios=fila["cambios"], retro_id=fila["retro_id"], estrellas=fila["estrellas"])
+
+
+def guardar_propuesta(con: sqlite3.Connection, estudiante_id: str, propuesta: Propuesta) -> bool:
+    """Guarda la foto del plan recién asignado, solo si la fila la está esperando. Devuelve si se guardó."""
+    with con:
+        cur = con.execute("UPDATE propuesta SET datos = ? WHERE estudiante_id = ? AND datos IS NULL AND retro_id IS NULL",
+                          (propuesta.model_dump_json(), estudiante_id))
+    return cur.rowcount == 1
+
+
+def contar_cambio(con: sqlite3.Connection, estudiante_id: str) -> None:
+    """Suma un cambio aplicado al plan que ya tiene propuesta."""
+    with con:
+        con.execute("UPDATE propuesta SET cambios = cambios + 1 WHERE estudiante_id = ? AND datos IS NOT NULL", (estudiante_id,))
+
+
+def guardar_retro(con: sqlite3.Connection, estudiante_id: str, retro: Retro) -> str:
+    """Guarda la calificación del plan vigente. Es una por plan: si ya había una, se reemplaza con el mismo identificador.
+    `retro` y `retro_actividades` no guardan al estudiante; solo `propuesta` sabe cuál es la suya, y se borra con el plan."""
+    with con:
+        fila = con.execute("SELECT retro_id FROM propuesta WHERE estudiante_id = ?", (estudiante_id,)).fetchone()
+        retro_id = (fila["retro_id"] if fila else None) or uuid.uuid4().hex
+        con.execute("DELETE FROM retro WHERE id = ?", (retro_id,))
+        if fila is None:
+            con.execute("INSERT INTO propuesta VALUES (?, NULL, 0, ?)", (estudiante_id, retro_id))
+        else:
+            con.execute("UPDATE propuesta SET retro_id = ? WHERE estudiante_id = ?", (retro_id, estudiante_id))
+        con.execute("INSERT INTO retro VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (retro_id, _ahora(), retro.estrellas, retro.modelo, retro.dia_semana, retro.n_actividades, retro.duracion_sesion,
+                     retro.max_horas_dia, retro.horas_disponibles, retro.cambios, retro.fijadas))
+        tres = lambda v: list(v) if v is not None else [None] * 3
+        con.executemany("INSERT INTO retro_actividades VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        [(retro_id, i, a.prioridad, a.dificultad, a.urgente, a.en_propuesta, a.en_final, a.x_dias, a.x_horas, a.x_ventana,
+                          a.x_carga, a.prioridad_mlp, *tres(a.perfil), *tres(a.propuesto), *tres(a.final), a.horas_solicitadas,
+                          a.horas_asignadas, a.estado) for i, a in enumerate(retro.actividades)])
+    return retro_id
+
+
+# --- Estudiantes inactivos (paso 9) ---------------------------------------------------------------
+
+DIAS_INACTIVO = 7
+
+
+def registrar_visita(con: sqlite3.Connection, estudiante_id: str, ahora: datetime | None = None) -> None:
+    """Anota que el estudiante usó la página (cualquier petición, también leer su estado)."""
+    with con:
+        con.execute("INSERT OR REPLACE INTO ultima_visita VALUES (?, ?)",
+                    (estudiante_id, (ahora or datetime.now()).isoformat(timespec="seconds")))
+
+
+def limpiar_inactivos(con: sqlite3.Connection, ahora: datetime | None = None, dias: int = DIAS_INACTIVO) -> int:
+    """Borra a los estudiantes sin uso en `dias` días (por su última visita o, si no tiene, por su creación) con todo lo suyo.
+    Las calificaciones (`retro`) se conservan: no apuntan a ningún estudiante."""
+    limite = ((ahora or datetime.now()) - timedelta(days=dias)).isoformat(timespec="seconds")
+    with con:
+        cur = con.execute("""DELETE FROM estudiantes WHERE COALESCE(
+                                 (SELECT visto_en FROM ultima_visita v WHERE v.estudiante_id = estudiantes.id), creado_en) < ?""", (limite,))
+    return cur.rowcount
+
+
+# --- Sesiones hechas (paso 10) --------------------------------------------------------------------
+
+def marcar_hecha(con: sqlite3.Connection, estudiante_id: str, sesion: Sesion, hecha: bool = True) -> None:
+    """Confirma que el estudiante hizo la sesión o, con `hecha=False`, quita la confirmación."""
+    with con:
+        con.execute("DELETE FROM sesiones_hechas WHERE estudiante_id = ? AND dia = ? AND inicio = ?",
+                    (estudiante_id, sesion.dia.isoformat(), sesion.inicio.isoformat()))
+        if hecha:
+            con.execute("INSERT INTO sesiones_hechas VALUES (?, ?, ?, ?, ?)",
+                        (estudiante_id, sesion.dia.isoformat(), sesion.inicio.isoformat(), sesion.fin.isoformat(), sesion.actividad))
+
+
+def leer_hechas(con: sqlite3.Connection, estudiante_id: str, sesiones: list[Sesion]) -> list[Sesion]:
+    """Las sesiones confirmadas que siguen en el horario (en el orden del horario)."""
+    filas = {(f["dia"], f["inicio"], f["actividad"]) for f in con.execute(
+        "SELECT dia, inicio, actividad FROM sesiones_hechas WHERE estudiante_id = ?", (estudiante_id,))}
+    return [s for s in sesiones if (s.dia.isoformat(), s.inicio.isoformat(), s.actividad) in filas]
+
+
+def borrar_hechas(con: sqlite3.Connection, estudiante_id: str) -> None:
+    """Un plan nuevo empieza sin sesiones hechas."""
+    with con:
+        con.execute("DELETE FROM sesiones_hechas WHERE estudiante_id = ?", (estudiante_id,))
+
+
+# --- Deshacer el último cambio (paso 11) ----------------------------------------------------------
+
+class Anterior(BaseModel):
+    """El estado antes del último cambio y qué cambio vino después."""
+
+    guardado: PlanGuardado
+    cambio: str
+
+
+def guardar_anterior(con: sqlite3.Connection, estudiante_id: str, guardado: PlanGuardado, cambio: str) -> None:
+    """Guarda el estado anterior a un cambio; solo se recuerda el último."""
+    with con:
+        con.execute("INSERT OR REPLACE INTO plan_anterior VALUES (?, ?, ?, ?)",
+                    (estudiante_id, guardado.model_dump_json(), cambio, _ahora()))
+
+
+def leer_anterior(con: sqlite3.Connection, estudiante_id: str) -> Anterior | None:
+    """El estado antes del último cambio, o None si no hay nada que deshacer."""
+    fila = con.execute("SELECT guardado, cambio FROM plan_anterior WHERE estudiante_id = ?", (estudiante_id,)).fetchone()
+    return Anterior(guardado=PlanGuardado.model_validate_json(fila["guardado"]), cambio=fila["cambio"]) if fila else None
+
+
+def borrar_anterior(con: sqlite3.Connection, estudiante_id: str) -> None:
+    """Ya se deshizo, o el plan es nuevo: no queda nada que deshacer."""
+    with con:
+        con.execute("DELETE FROM plan_anterior WHERE estudiante_id = ?", (estudiante_id,))

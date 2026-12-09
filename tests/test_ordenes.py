@@ -1,4 +1,4 @@
-"""Pruebas de la capa de órdenes. Ver StudyFlow_CapaOrdenes.ipynb, pasos 2.1, 3.1, 4.1, 5.1 y 7."""
+"""Pruebas de la capa de órdenes. Ver StudyFlow_CapaOrdenes.ipynb, pasos 2.1, 3.1, 4.1, 5.1, 7, 9.1, 10.1 y 11.1."""
 import random
 from collections import Counter
 from datetime import date, datetime, time, timedelta
@@ -6,17 +6,16 @@ from datetime import date, datetime, time, timedelta
 import pytest
 
 from conftest import INICIO, plan_captura
-from studyflow.asignacion import EstadoAsignacion, Prediccion, ResultadoAsignacion, Sesion, asignar
+from studyflow.asignacion import EstadoAsignacion, Prediccion, ResultadoAsignacion, Sesion, asignar, desviar
 from studyflow.disponibilidad import BLOQUE_MIN, minutos
 from studyflow.interprete import Orden
 from studyflow.models import Actividad, DisponibilidadDia, Franja, PlanEntrada
-from studyflow.ordenes import (CambioHoras, DESEO, Decision, PlanVigente, REALIDAD, Recorte, ResultadoOrden, _actividad, _asignar, _corte, _cubre,
-                               _dias, _dur, _hora, _horas, _libres, _pasada, _preparar, _rangos_texto, _restar, _resumen, _sumar, _texto_decision,
+from studyflow.ordenes import (CambioHoras, DESEO, Decision, PlanVigente, REALIDAD, Recorte, ResultadoOrden, _actividad, _asignar, _candidatos, _corte, _cubre, _exceso, _repartir,
+                               _dias, _dur, _hora, _horas, _libres, _pasada, _preparar, _rangos_texto, _restar, _resumen, _sumar, _tercio, _texto_decision,
                                _traslapan, aplicar, crear_plan, marcar_no_hecha, proponer_recorte, texto_recorte)
-from studyflow.validador import validar
+from studyflow.validador import urgentes, validar
 
-pytest.importorskip("keras")
-from studyflow.mlp import PredictorMLP  # noqa: E402
+from studyflow.mlp import PredictorMLP
 
 
 @pytest.fixture(scope="module")
@@ -101,9 +100,10 @@ def revisar(v: PlanVigente, ahora: datetime, completo: bool = True) -> None:
     for x in r.actividades:
         assert abs(x.horas_asignadas - _horas([s for s in r.sesiones if s.actividad == x.nombre])) < 1e-9
         assert (x.estado == EstadoAsignacion.ASIGNADA) == (x.horas_faltantes == 0)
-        if completo and por_nombre[x.nombre].fecha_limite > ahora.date():
-            assert x.estado == EstadoAsignacion.ASIGNADA, f"quedó incompleta: {x}"
     assert all(a.prioridad >= b.prioridad for a, b in zip(r.actividades, r.actividades[1:]))
+    if completo:          # lo que falta asignar cabe en la tolerancia de cada fecha límite (fase 2)
+        faltan = {x.nombre: x.horas_faltantes for x in r.actividades}
+        assert _exceso([a for a in p.actividades if a.fecha_limite > ahora.date()], faltan)[0] == 0, f"sin asignar más que la tolerancia: {faltan}"
 
 
 # --- Paso 2: utilidades ----------------------------------------------------------------------------
@@ -174,9 +174,9 @@ def test_crear_plan_que_no_cabe_abre_decision(mlp):
 
 
 def test_crear_plan_sin_ventana_minima(mlp):
-    """Una entrega con menos de 3 días con disponibilidad se rechaza: abrir tiempo o recortar no lo arreglan."""
-    r = crear_plan(plan_base(actividades=[act("Quiz", 2, 1)]), AHORA, mlp)
-    assert r.tipo == "rechazada" and "necesita al menos 3 días" in r.mensaje
+    """Una entrega sin ningún día con disponibilidad se rechaza: abrir tiempo o recortar no lo arreglan (a las 21:30 ya no queda tiempo hoy)."""
+    r = crear_plan(plan_base(actividades=[act("Quiz", 1, 1)]), AHORA.replace(hour=21, minute=30), mlp)
+    assert r.tipo == "rechazada" and "no tiene ningún día con tiempo de estudio" in r.mensaje
 
 
 def test_crear_plan_con_nombres_repetidos(mlp):
@@ -251,14 +251,14 @@ def test_cambiar_nivel(mlp):
 
 
 def test_agregar_actividad(mlp):
-    """Una actividad nueva queda asignada; un nombre repetido o una entrega sin ventana se rechazan."""
+    """Una actividad nueva queda asignada; un nombre repetido o una entrega sin ningún día se rechazan."""
     v = vigente_base(mlp)
     r = aplicar(v, Orden(accion="agregar_actividad", actividades=[act("Informe", 8, 3)]), AHORA, mlp)
     assert r.tipo == "aplicada" and _horas(de(r.vigente, "Informe")) == 3
     revisar(r.vigente, AHORA)
     assert aplicar(v, Orden(accion="agregar_actividad", actividades=[act("lectura", 8, 3)]), AHORA, mlp).tipo == "rechazada"
-    sin_ventana = aplicar(v, Orden(accion="agregar_actividad", actividades=[act("Quiz", 2, 1)]), AHORA, mlp)
-    assert sin_ventana.tipo == "rechazada" and "Quiz necesita" in sin_ventana.mensaje
+    sin_ventana = aplicar(v, Orden(accion="agregar_actividad", actividades=[act("Quiz", 1, 1)]), AHORA.replace(hour=21, minute=30), mlp)
+    assert sin_ventana.tipo == "rechazada" and sin_ventana.mensaje.startswith("Quiz no tiene ningún día")
 
 
 def test_quitar_actividad(mlp):
@@ -342,12 +342,31 @@ def test_mover_sesion_con_hora(mlp):
     revisar(r.vigente, AHORA)
 
 
+def test_mover_con_hora_de_origen_y_de_destino_no_replanifica(mlp):
+    """Lo que manda el calendario (bloque y hora exactos): el bloque queda donde se pidió, el origen queda libre y nada más se mueve; si choca, se rechaza."""
+    v = vigente_base(mlp)
+    origen = de(v, "Parcial de IA")[0]
+    r = aplicar(v, Orden(accion="mover_sesion", actividad="Parcial de IA", dia_origen=origen.dia, hora_origen=origen.inicio,
+                         dia_destino=date(2026, 11, 7), hora_inicio=time(14)), AHORA, mlp)
+    assert r.tipo == "aplicada"
+    movida = [s for s in r.vigente.fijadas if s.actividad == "Parcial de IA"]
+    assert movida and movida[0].dia == date(2026, 11, 7) and movida[0].inicio == time(14)
+    assert _horas(de(r.vigente, "Parcial de IA")) == 8
+    assert all(s in r.horario.sesiones for s in v.horario.sesiones if not (s.actividad == "Parcial de IA" and s.dia == origen.dia))
+    assert not any(s.dia == origen.dia and s.actividad == "Parcial de IA" for s in r.horario.sesiones)
+    revisar(r.vigente, AHORA)
+    sabado = date(2026, 11, 7)               # a las 9:00 ya hay otras sesiones: no se empuja nada, se rechaza
+    choque = aplicar(v, Orden(accion="mover_sesion", actividad="Parcial de IA", dia_origen=origen.dia, hora_origen=origen.inicio,
+                              dia_destino=sabado, hora_inicio=time(9)), AHORA, mlp)
+    assert choque.tipo == "rechazada" and "No cabe" in choque.mensaje and choque.vigente is None
+
+
 def test_mover_sesion_sin_hora(mlp):
-    """Sin hora, la sesión va al primer hueco del destino donde quepa entera."""
+    """Sin hora, la sesión va según el tercio de su ventana: el sábado 7 es el segundo de la lectura, así que termina a la mitad del tiempo de estudio (12:00)."""
     v = vigente_fijo(mlp)
     origen = de(v, "Lectura")[0]
     r = aplicar(v, Orden(accion="mover_sesion", actividad="Lectura", dia_origen=origen.dia, dia_destino=date(2026, 11, 7)), AHORA, mlp)
-    assert r.tipo == "aplicada" and r.vigente.fijadas[0].inicio == time(9) and r.vigente.fijadas[0].dia == date(2026, 11, 7)
+    assert r.tipo == "aplicada" and r.vigente.fijadas[0].fin == time(12) and r.vigente.fijadas[0].dia == date(2026, 11, 7)
     revisar(r.vigente, AHORA)
 
 
@@ -398,10 +417,12 @@ def test_mover_un_solo_bloque(mlp):
     """Con hora de origen se mueve solo el bloque que la incluye: las sesiones seguidas de la misma actividad van juntas y lo demás del día se queda."""
     v = vigente_fijo(mlp)
     lunes = date(2026, 11, 2)                # parcial de 18:00 a 20:00 (dos sesiones seguidas) y taller de 20:00 a 21:00
-    taller = aplicar(v, Orden(accion="mover_sesion", dia_origen=lunes, hora_origen=time(20), dia_destino=date(2026, 11, 4),
-                              hora_inicio=time(18)), AHORA, mlp)
-    assert taller.tipo == "aplicada" and [(s.actividad, s.inicio) for s in taller.vigente.fijadas] == [("Taller de redes", time(18))]
-    revisar(taller.vigente, AHORA)
+    martes = date(2026, 11, 3)               # lectura de 20:30 a 21:00 al final del día
+    lectura = aplicar(v, Orden(accion="mover_sesion", dia_origen=martes, hora_origen=time(20, 30), dia_destino=date(2026, 11, 7),
+                               hora_inicio=time(14)), AHORA, mlp)
+    assert lectura.tipo == "aplicada" and [(s.actividad, s.inicio) for s in lectura.vigente.fijadas] == [("Lectura", time(14))]
+    assert [s for s in lectura.horario.sesiones if s.dia == martes] == [s for s in v.horario.sesiones if s.dia == martes and s.actividad != "Lectura"]
+    revisar(lectura.vigente, AHORA)
     parcial = aplicar(v, Orden(accion="mover_sesion", actividad="Parcial de IA", dia_origen=lunes, hora_origen=time(19, 30),
                                dia_destino=date(2026, 11, 7), hora_inicio=time(14)), AHORA, mlp)
     assert parcial.tipo == "aplicada"
@@ -488,6 +509,207 @@ def test_marcar_no_hecha(mlp):
     revisar(r.vigente, luego)
     futura = next(s for s in v.horario.sesiones if not _pasada(s, luego))
     assert marcar_no_hecha(v, futura, luego, mlp).tipo == "rechazada"
+
+
+# --- Paso 9.1: mover por chat sin hora (fase 2) -----------------------------------------------------
+def mover_chat(mlp, v: PlanVigente, nombre: str, destino: date, ahora: datetime = AHORA, **kw) -> ResultadoOrden:
+    """Lo que llega del chat sin hora de destino: las sesiones de la actividad del primer día (distinto del destino) en que tiene."""
+    origen = next(s.dia for s in de(v, nombre) if s.dia != destino)
+    return aplicar(v, Orden(accion="mover_sesion", actividad=nombre, dia_origen=origen, dia_destino=destino, **kw), ahora, mlp)
+
+
+def movida(r: ResultadoOrden, nombre: str) -> tuple[time, time]:
+    """Inicio y fin del bloque fijado de esa actividad."""
+    fs = [s for s in r.vigente.fijadas if s.actividad == nombre]
+    return fs[0].inicio, fs[-1].fin
+
+
+def test_tercios_de_la_ventana(mlp):
+    """Los días con tiempo de estudio antes de la entrega se parten en tres; el domingo (sin franjas) no cuenta."""
+    p, entrega = plan_base(), date(2026, 11, 12)
+    assert [_tercio(p, entrega, date(2026, 11, d)) for d in (2, 3, 4, 5, 6, 7, 9, 10, 11)] == [0, 0, 0, 1, 1, 1, 2, 2, 2]
+    assert _tercio(p, date(2026, 11, 5), date(2026, 11, 4)) == 2         # el taller vence el jueves 5: el miércoles es su último tercio
+
+
+def test_candidatos_en_cada_tramo(mlp):
+    """El orden en que se prueban los inicios: desde el principio, desde el final o desde la mitad del tiempo de estudio."""
+    sabado = fr(("09:00", "12:00"), ("14:00", "17:00"))
+    assert _candidatos(sabado, 60, 0)[:2] == [9 * 60, 9 * 60 + 30]
+    assert _candidatos(sabado, 60, 2)[:2] == [16 * 60, 15 * 60 + 30]
+    assert _candidatos(sabado, 60, 1)[0] == 11 * 60                     # la mitad del tiempo de estudio es las 12:00: termina ahí
+    assert _candidatos(fr(("18:00", "21:00")), 60, 1)[0] == 19 * 60     # de 18 a 21 la mitad es 19:30: de 19:00 a 20:00
+
+
+def test_primer_tercio_va_al_inicio(mlp):
+    """Lejos de la entrega, el bloque queda al inicio del tiempo de estudio del día."""
+    v = vigente_base(mlp)
+    r = mover_chat(mlp, v, "Lectura", date(2026, 11, 3))
+    assert r.tipo == "aplicada" and movida(r, "Lectura")[0] == time(18)
+    assert r.mensaje == ("Listo: Lectura pasa al martes 3 de noviembre a las 18:00, al inicio de tu tiempo de estudio de ese día. "
+                         "Como ahí había otras sesiones, reacomodé el resto de tu horario.")      # de 18:00 a 21:00 ya estaba lleno
+    revisar(r.vigente, AHORA)
+
+
+def test_segundo_tercio_va_a_la_mitad(mlp):
+    """En el sábado (franjas de 9 a 12 y de 14 a 17) el bloque termina a las 12:00; entre semana queda de 19:00 a 20:00."""
+    v = vigente_base(mlp)
+    r = mover_chat(mlp, v, "Lectura", date(2026, 11, 7))
+    assert r.tipo == "aplicada" and movida(r, "Lectura")[1] == time(12) and "a la mitad" in r.mensaje
+    revisar(r.vigente, AHORA)
+    r = mover_chat(mlp, v, "Lectura", date(2026, 11, 5))
+    assert r.tipo == "aplicada" and movida(r, "Lectura") == (time(19), time(20))
+    revisar(r.vigente, AHORA)
+
+
+def test_ultimo_tercio_va_al_final(mlp):
+    """Cerca de la entrega, el bloque termina al final del tiempo de estudio del día."""
+    v = vigente_base(mlp)
+    r = mover_chat(mlp, v, "Lectura", date(2026, 11, 10))
+    assert r.tipo == "aplicada" and movida(r, "Lectura")[1] == time(21) and "al final" in r.mensaje
+    revisar(r.vigente, AHORA)
+
+
+def test_si_choca_con_una_fijada_busca_el_mas_cercano(mlp):
+    """El miércoles 4 es el último tercio del taller, pero de 20:00 a 21:00 ya hay una sesión fijada del parcial: el taller queda justo antes."""
+    v = vigente_base(mlp)
+    parcial = next(s for s in de(v, "Parcial de IA") if s.dia == date(2026, 11, 5))
+    fijo = aplicar(v, Orden(accion="mover_sesion", actividad="Parcial de IA", dia_origen=parcial.dia, hora_origen=parcial.inicio,
+                            dia_destino=date(2026, 11, 4), hora_inicio=time(20)), AHORA, mlp)       # desde el calendario
+    assert fijo.tipo == "aplicada"
+    r = mover_chat(mlp, fijo.vigente, "Taller de redes", date(2026, 11, 4))
+    assert r.tipo == "aplicada" and movida(r, "Taller de redes")[1] == time(20)
+    assert all(s in r.vigente.fijadas for s in fijo.vigente.fijadas)
+    revisar(r.vigente, AHORA)
+
+
+def test_con_hora_o_desde_el_calendario_no_cambia(mlp):
+    """Con hora de destino se usa esa hora; con hora de origen y de destino (calendario) no se replanifica nada."""
+    v = vigente_base(mlp)
+    r = mover_chat(mlp, v, "Lectura", date(2026, 11, 10), hora_inicio=time(20))
+    assert r.tipo == "aplicada" and movida(r, "Lectura")[0] == time(20) and r.mensaje == "Listo: Lectura pasa al martes 10 de noviembre a las 20:00. El resto de tu horario no cambia."
+    s = de(v, "Lectura")[0]
+    d = aplicar(v, Orden(accion="mover_sesion", actividad="Lectura", dia_origen=s.dia, hora_origen=s.inicio,
+                         dia_destino=date(2026, 11, 9), hora_inicio=time(18)), AHORA, mlp)
+    assert d.tipo == "aplicada" and d.mensaje == "Listo: Lectura pasa al lunes 9 de noviembre a las 18:00."
+
+
+def test_hoy_respeta_la_hora_actual(mlp):
+    """Si el destino es hoy y ya pasó parte del tiempo de estudio, el bloque no queda antes de la hora actual ni encima de lo que ya empezó."""
+    v = vigente_base(mlp)
+    tarde = datetime(2026, 11, 3, 19, 10)
+    r = mover_chat(mlp, v, "Lectura", date(2026, 11, 3), ahora=tarde)
+    assert r.tipo == "aplicada" and movida(r, "Lectura")[0] >= time(19, 30) and "al inicio" in r.mensaje
+    revisar(r.vigente, tarde)
+
+
+# --- Paso 10.1: tolerancia en la replanificación (fase 2) -----------------------------------------
+def plan_proyecto(horas: float) -> PlanEntrada:
+    """Un solo proyecto que vence el viernes 6, con 12 h libres antes."""
+    return PlanEntrada(actividades=[act("Proyecto", 4, horas, "alta", "alta")], disponibilidad=semana(), duracion_sesion=90)
+
+
+def faltan(v: PlanVigente) -> dict[str, float]:
+    return {x.nombre: x.horas_faltantes for x in v.horario.actividades if x.horas_faltantes > 0}
+
+
+def test_exceso(mlp):
+    """El exceso se mide por fecha límite con la carga acumulada."""
+    a = [act("Taller", 4, 13), act("Proyecto", 8, 14)]
+    assert _exceso(a, {}) == (0.0, None)
+    assert _exceso(a, {"Taller": 1}) == (0.0, None)                          # 1 h de 13: margen de 1 h
+    assert _exceso(a, {"Taller": 2}) == (1.0, date(2026, 11, 6))
+    assert _exceso(a, {"Proyecto": 2}) == (0.0, None)                        # 2 h de 27 acumuladas: margen de 2 h
+    assert _exceso(a, {"Taller": 1, "Proyecto": 1.5}) == (0.5, date(2026, 11, 10))
+
+
+def test_plan_nuevo_dentro_del_margen(mlp):
+    """13 h en 12 libres: el plan se crea, la hora que no cabe queda sin asignar y se avisa."""
+    r = crear_plan(plan_proyecto(13), AHORA, mlp)
+    assert r.tipo == "aplicada" and faltan(r.vigente) == {"Proyecto": 1}
+    assert r.avisos == ["Proyecto quedó con 1 h sin asignar: no cabía todo, pero está dentro del margen de tolerancia. "
+                        "Si abres más tiempo antes del viernes 6 de noviembre, se completa."]
+    revisar(r.vigente, AHORA, completo=False)
+
+
+def test_plan_nuevo_fuera_del_margen_y_recorte(mlp):
+    """14 h en 12 libres: se abre la decisión con lo que se pasa del margen (1 h), y el recorte quita solo eso."""
+    r = crear_plan(plan_proyecto(14), AHORA, mlp)
+    assert r.tipo == "decision" and r.decision.faltan_horas == 1 and r.decision.fecha_critica == date(2026, 11, 6)
+    recorte = proponer_recorte(r.decision, [], AHORA, mlp)
+    assert recorte.alcanza and [(c.actividad, c.antes, c.despues) for c in recorte.cambios] == [("Proyecto", 14, 13)]
+    nuevo = crear_plan(plan_proyecto(13), AHORA, mlp)
+    assert nuevo.tipo == "aplicada" and faltan(nuevo.vigente) == {"Proyecto": 1}
+
+
+def test_un_cambio_que_queda_dentro_del_margen(mlp):
+    """Con el plan de siempre, subir el parcial a 19 h deja 22 h hasta el lunes 9 con 21 h libres: se aplica con aviso.
+    Con 20 h se pasa por 30 min y se abre la decisión."""
+    v = vigente_base(mlp)
+    r = aplicar(v, Orden(accion="cambiar_horas", actividad="Parcial de IA", horas=19), AHORA, mlp)
+    assert r.tipo == "aplicada" and sum(faltan(r.vigente).values()) == 1 and len(r.avisos) == len(faltan(r.vigente))
+    assert all("dentro del margen de tolerancia" in a for a in r.avisos)
+    revisar(r.vigente, AHORA, completo=False)
+    r = aplicar(v, Orden(accion="cambiar_horas", actividad="Parcial de IA", horas=20), AHORA, mlp)
+    assert r.tipo == "decision" and r.decision.faltan_horas == 0.5
+
+
+def test_sin_deficit_nada_cambia(mlp):
+    """El plan de siempre cabe completo: ni avisos ni horas sin asignar."""
+    r = crear_plan(plan_base(), AHORA, mlp)
+    assert r.tipo == "aplicada" and r.avisos == [] and faltan(r.vigente) == {}
+    revisar(r.vigente, AHORA)
+
+
+# --- Paso 11.1: reparto de lo que no cabe (fase 2) -----------------------------------------------
+def plan_horas(actividades: list[Actividad], *fines: str) -> PlanEntrada:
+    """Un día por cada fin dado desde el lunes 2, con franja de 18:00 a ese fin."""
+    return PlanEntrada(actividades=actividades, duracion_sesion=90,
+                       disponibilidad=[DisponibilidadDia(dia=HOY + timedelta(days=i), franjas=fr(("18:00", fin))) for i, fin in enumerate(fines)])
+
+
+def test_se_reparte_entre_varias(mlp):
+    """El ejemplo de arriba: falta 1 h 30 min; el parcial y el taller vencen antes, sin margen, así que ceden el ensayo y la lectura."""
+    p = plan_horas([act("Parcial de IA", 4, 6, "alta", "alta"), act("Taller", 6, 4), act("Ensayo", 7, 5.5, "baja"), act("Lectura", 10, 3, "media", "baja")],
+                   *["21:00"] * 5, "20:00")                                     # 17 h hasta el domingo
+    assert _repartir(p, HOY) == {"Ensayo": 1.0, "Lectura": 0.5}
+    mismo_dia = plan_horas([act("Parcial de IA", 6, 6, "alta", "alta"), act("Taller", 6, 4), act("Ensayo", 6, 5.5, "baja"), act("Lectura", 6, 3, "media", "baja")],
+                           *["21:00"] * 5, "20:00")                              # todo vence el domingo: margen de 1 h 30 para todas
+    assert _repartir(mismo_dia, HOY) == {"Parcial de IA": 0.5, "Ensayo": 0.5, "Taller": 0.5}
+
+
+def test_la_alta_cede_poco(mlp):
+    """Una actividad alta de 9 h cede solo 30 min; la media de 10 h cede el resto."""
+    p = plan_horas([act("Examen", 6, 9, "alta"), act("Informe", 6, 10)], *["21:00"] * 5, "20:30")      # 17 h 30 min: falta 1 h 30
+    assert _repartir(p, HOY) == {"Informe": 1.0, "Examen": 0.5}
+    grande = plan_horas([act("Proyecto", 6, 18.5, "alta", "alta")], *["21:00"] * 5, "20:30")     # alta de más de 10 h: hasta 1 h
+    assert _repartir(grande, HOY) == {"Proyecto": 1.0}
+
+
+def test_las_pequenas_no_ceden_salvo_que_todas_lo_sean(mlp):
+    """Con una actividad grande, las de menos de 3 h no ceden; si todas son pequeñas, se reparte entre ellas."""
+    p = plan_horas([act("Informe", 4, 8), act("Quiz A", 4, 2.5), act("Quiz B", 4, 2.5)], *["21:00"] * 4)      # 13 h en 12: falta 1 h
+    assert _repartir(p, HOY) == {"Informe": 1.0}
+    todas = plan_horas([act(f"Quiz {c}", 4, 2.5) for c in "ABCDE"], "21:00", "21:00", "21:00", "20:30")       # 12,5 h en 11,5: falta 1 h
+    cortes = _repartir(todas, HOY)
+    assert sorted(cortes.values()) == [0.5, 0.5] and len(cortes) == 2
+
+
+def test_cada_fecha_solo_con_lo_que_vence(mlp):
+    """Lo que falta antes de una entrega solo se le quita a lo que vence hasta ella; si todo cabe, no se quita nada."""
+    p = plan_horas([act("Taller", 4, 13), act("Lectura", 8, 9)], *["21:00"] * 8)          # 13 h en 12 hasta el viernes; 22 h en 24 al final
+    assert _repartir(p, HOY) == {"Taller": 1.0}
+    assert _repartir(plan_base(), HOY) == {}
+
+
+def test_de_punta_a_punta(mlp):
+    """El plan del ejemplo se crea con 1 h del ensayo y 30 min de la lectura sin asignar, y un aviso por cada una."""
+    p = plan_horas([act("Parcial de IA", 4, 6, "alta", "alta"), act("Taller", 6, 4), act("Ensayo", 7, 5.5, "baja"), act("Lectura", 10, 3, "media", "baja")],
+                   *["21:00"] * 5, "20:00")
+    r = crear_plan(p, AHORA, mlp)
+    assert r.tipo == "aplicada" and faltan(r.vigente) == {"Ensayo": 1.0, "Lectura": 0.5}
+    assert sorted(r.avisos) == ["Ensayo quedó con 1 h sin asignar: no cabía todo, pero está dentro del margen de tolerancia. Si abres más tiempo antes del lunes 9 de noviembre, se completa.",
+                                "Lectura quedó con 30 min sin asignar: no cabía todo, pero está dentro del margen de tolerancia. Si abres más tiempo antes del jueves 12 de noviembre, se completa."]
+    revisar(r.vigente, AHORA, completo=False)
 
 
 # --- Paso 5: decisiones ----------------------------------------------------------------------------
@@ -721,3 +943,139 @@ def test_el_respaldo_de_30_min_es_el_ultimo_recurso():
     assert all(x.estado == EstadoAsignacion.ASIGNADA for x in r.actividades)
     assert all(_dur(s) >= 60 for s in r.sesiones)
     assert [sum(s.actividad == n for s in r.sesiones) for n in ("lab FDSI", "Quiz ARSW")] == [1, 1]
+
+
+# --- Fase 2: entregas urgentes (StudyFlow_CapaOrdenes.ipynb, paso 12) ------------------------------
+class MLPEspia:
+    """El MLP real, guardando los nombres de las actividades que recibe."""
+
+    def __init__(self, mlp):
+        self.mlp, self.vistas = mlp, []
+
+    def predecir(self, plan, fecha_inicio):
+        self.vistas.append({a.nombre for a in plan.actividades})
+        return self.mlp.predecir(plan, fecha_inicio)
+
+
+def dias_de(v: PlanVigente, nombre: str) -> dict[date, float]:
+    out = {}
+    for s in de(v, nombre):
+        out[s.dia] = out.get(s.dia, 0) + _dur(s) / 60
+    return out
+
+
+def test_crear_plan_con_entrega_urgente(mlp):
+    """El quiz vence el miércoles 4 (lunes y martes con tiempo): el plan se crea, el MLP no lo ve y va todo el lunes."""
+    espia = MLPEspia(mlp)
+    r = crear_plan(plan_base(actividades=plan_base().actividades + [act("Quiz", 2, 2)]), AHORA, espia)
+    assert r.tipo == "aplicada", r.mensaje
+    assert espia.vistas and all("Quiz" not in v for v in espia.vistas)
+    assert dias_de(r.vigente, "Quiz") == {HOY: 2}
+    assert any(a.startswith("Quiz vence el miércoles 4 de noviembre y solo tiene 2 días") for a in r.avisos)
+    revisar(r.vigente, AHORA)
+
+
+def test_agregar_actividad_urgente(mlp):
+    r = aplicar(vigente_base(mlp), Orden(accion="agregar_actividad", actividades=[act("Quiz", 2, 1)]), AHORA, mlp)
+    assert r.tipo == "aplicada" and dias_de(r.vigente, "Quiz") == {HOY: 1}
+    assert len([a for a in r.avisos if "lo antes posible" in a]) == 1
+    revisar(r.vigente, AHORA)
+
+
+def test_se_vuelve_urgente_al_replanificar(mlp):
+    """El taller vence el jueves 5: el martes a las 8:00 le quedan martes y miércoles. Se ubica desde el martes y no se avisa (no es nueva)."""
+    v = vigente_base(mlp)
+    martes = AHORA + timedelta(days=1)
+    assert urgentes(_preparar(v, v.plan, v.fijadas, martes).capacidad, martes.date()) == {"Taller de redes"}
+    r = aplicar(v, Orden(accion="cambiar_horas", actividad="Lectura", horas=3), martes, mlp)
+    assert r.tipo == "aplicada" and not any("lo antes posible" in a for a in r.avisos)
+    assert min(d for d in dias_de(r.vigente, "Taller de redes") if d >= martes.date()) == martes.date()
+    revisar(r.vigente, martes)
+
+
+def test_urgente_adelantada_desde_el_inicio():
+    """Aunque el MLP le diga 0 a todo, la urgente va primero y todo el lunes."""
+    p = _preparar(PlanVigente(plan=plan_base(), horario=ResultadoAsignacion(sesiones=[], actividades=[])),
+                  plan_base(actividades=[act("Proyecto", 4, 9, "alta"), act("Quiz", 2, 3)]), [], AHORA)
+    cero = type("Cero", (), {"predecir": lambda s, pl, h: [Prediccion(prioridad=0.0, perfil=[1, 0, 0]) for _ in pl.actividades]})()
+    r = _asignar(p, desviar(p.capacidad, HOY, cero), HOY, frozenset({"Quiz"}))
+    assert r.sesiones[0].actividad == "Quiz" and {s.dia for s in r.sesiones if s.actividad == "Quiz"} == {HOY}
+
+
+def test_el_recorte_deja_la_urgente(mlp):
+    """Taller de 8 h hasta el jueves y quiz urgente de 3 h hasta el miércoles: 11 h en 9 h libres. El recorte quita al taller, no al quiz."""
+    v = crear_plan(plan_base(actividades=[act("Quiz", 2, 3, "baja", "baja"), act("Taller", 3, 5)]), AHORA, mlp).vigente
+    r = aplicar(v, Orden(accion="cambiar_horas", actividad="Taller", horas=8), AHORA, mlp)
+    assert r.tipo == "decision"
+    rec = proponer_recorte(r.decision, [], AHORA, mlp)
+    assert rec.alcanza and [c.actividad for c in rec.cambios] == ["Taller"]
+
+
+# --- Paso 13.1: mover por chat sin reacomodar todo (fase 2) -----------------------------------------
+def igual(a: list[Sesion], b: list[Sesion]) -> bool:
+    """Las mismas sesiones, sin importar el orden."""
+    clave = lambda s: (s.dia, s.inicio, s.actividad)
+    return sorted(a, key=clave) == sorted(b, key=clave)
+
+
+def sin(v: PlanVigente, quitar: Sesion) -> list[Sesion]:
+    return [s for s in v.horario.sesiones if s != quitar]
+
+
+def test_chat_con_hora_en_hueco_libre_solo_mueve_eso(mlp):
+    """El caso de la prueba con Docker: la lectura del viernes al lunes 9 a las 18:00 (vacío). Nada más cambia."""
+    v = vigente_fijo(mlp)
+    lectura = next(s for s in de(v, "Lectura") if s.dia == date(2026, 11, 6))
+    r = aplicar(v, Orden(accion="mover_sesion", actividad="Lectura", dia_origen=lectura.dia, dia_destino=date(2026, 11, 9),
+                         hora_inicio=time(18)), AHORA, mlp)
+    assert r.tipo == "aplicada" and r.mensaje == "Listo: Lectura pasa al lunes 9 de noviembre a las 18:00. El resto de tu horario no cambia."
+    nueva = Sesion(actividad="Lectura", dia=date(2026, 11, 9), inicio=time(18), fin=time(18, 30))
+    assert igual(r.vigente.horario.sesiones, sin(v, lectura) + [nueva]) and r.vigente.fijadas == [nueva]
+    revisar(r.vigente, AHORA)
+
+
+def test_chat_sin_hora_en_hueco_libre_solo_mueve_eso(mlp):
+    """Sin hora, el jueves 5 (segundo tercio de la lectura) tiene el parcial de 18:00 a 19:00: la lectura queda en la mitad libre, sin reacomodar nada."""
+    v = vigente_fijo(mlp)
+    lectura = next(s for s in de(v, "Lectura") if s.dia == date(2026, 11, 6))
+    r = aplicar(v, Orden(accion="mover_sesion", actividad="Lectura", dia_origen=lectura.dia, dia_destino=date(2026, 11, 5)), AHORA, mlp)
+    assert r.tipo == "aplicada" and "a la mitad" in r.mensaje and r.mensaje.endswith("El resto de tu horario no cambia.")
+    nueva = r.vigente.fijadas[0]
+    assert nueva.dia == date(2026, 11, 5) and nueva.inicio >= time(19) and igual(r.vigente.horario.sesiones, sin(v, lectura) + [nueva])
+    revisar(r.vigente, AHORA)
+
+
+def test_si_choca_reacomoda_y_lo_dice(mlp):
+    """A las 18:00 del martes 3 está el parcial: la lectura queda fijada ahí y lo demás se replanifica, con el aviso."""
+    v = vigente_fijo(mlp)
+    lectura = next(s for s in de(v, "Lectura") if s.dia == date(2026, 11, 6))
+    r = aplicar(v, Orden(accion="mover_sesion", actividad="Lectura", dia_origen=lectura.dia, dia_destino=date(2026, 11, 3),
+                         hora_inicio=time(18)), AHORA, mlp)
+    assert r.tipo == "aplicada" and r.mensaje.endswith("Como ahí había otras sesiones, reacomodé el resto de tu horario.")
+    assert Sesion(actividad="Lectura", dia=date(2026, 11, 3), inicio=time(18), fin=time(18, 30)) in r.vigente.fijadas
+    revisar(r.vigente, AHORA)
+
+
+def test_el_calendario_sigue_igual(mlp):
+    """Con hora de origen y de destino: libre, se mueve con el mensaje de siempre; ocupado, se rechaza sin reacomodar."""
+    v = vigente_fijo(mlp)
+    lectura = next(s for s in de(v, "Lectura") if s.dia == date(2026, 11, 6))
+    libre = aplicar(v, Orden(accion="mover_sesion", actividad="Lectura", dia_origen=lectura.dia, hora_origen=lectura.inicio,
+                             dia_destino=date(2026, 11, 9), hora_inicio=time(20)), AHORA, mlp)
+    assert libre.tipo == "aplicada" and libre.mensaje == "Listo: Lectura pasa al lunes 9 de noviembre a las 20:00."
+    ocupado = aplicar(v, Orden(accion="mover_sesion", actividad="Lectura", dia_origen=lectura.dia, hora_origen=lectura.inicio,
+                               dia_destino=date(2026, 11, 3), hora_inicio=time(18)), AHORA, mlp)
+    assert ocupado.tipo == "rechazada" and "No cabe" in ocupado.mensaje
+
+
+def test_el_maximo_diario_se_cuenta_con_lo_que_queda(mlp):
+    """Con máximo de 1 h por día, el lunes 9 vacío sí recibe la lectura; el martes 3 (ya tiene 3 h) no, ni reacomodando."""
+    v = vigente_fijo(mlp)
+    v = v.model_copy(update={"plan": v.plan.model_copy(update={"max_horas_dia": 3})})
+    lectura = next(s for s in de(v, "Lectura") if s.dia == date(2026, 11, 6))
+    ok = aplicar(v, Orden(accion="mover_sesion", actividad="Lectura", dia_origen=lectura.dia, dia_destino=date(2026, 11, 9),
+                          hora_inicio=time(18)), AHORA, mlp)
+    assert ok.tipo == "aplicada" and ok.mensaje.endswith("no cambia.")
+    lleno = aplicar(v, Orden(accion="mover_sesion", actividad="Lectura", dia_origen=lectura.dia, hora_origen=lectura.inicio,
+                             dia_destino=date(2026, 11, 3), hora_inicio=time(18)), AHORA, mlp)
+    assert lleno.tipo == "rechazada" and "máximo" in lleno.mensaje

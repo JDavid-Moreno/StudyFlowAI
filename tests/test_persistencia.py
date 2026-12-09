@@ -10,8 +10,8 @@ from studyflow.asignacion import Prediccion, ResultadoAsignacion, asignar
 from studyflow.interprete import Orden
 from studyflow.models import PlanEntrada
 from studyflow.ordenes import Decision, PlanVigente
-from studyflow.persistencia import (cargar_plan, conectar, descartar_decision_pendiente, descartar_orden_pendiente, existe_estudiante,
-                                    guardar_decision_pendiente, guardar_orden_pendiente, guardar_plan, leer_decision_pendiente,
+from studyflow.persistencia import (cargar_plan, conectar, descartar_decision_pendiente, descartar_orden_pendiente, eliminar_plan,
+                                    existe_estudiante, guardar_decision_pendiente, guardar_orden_pendiente, guardar_plan, leer_decision_pendiente,
                                     nuevo_estudiante, tomar_orden_pendiente)
 from studyflow.validador import Estado, validar
 
@@ -38,9 +38,10 @@ def falla_integridad(fn, fragmento: str):
 
 
 def test_crea_todas_las_tablas():
-    """conectar crea las ocho tablas del esquema."""
+    """conectar crea todas las tablas del esquema."""
     tablas = {fila["name"] for fila in base().execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
-    assert tablas == {"estudiantes", "planes", "actividades", "franjas", "sesiones", "resumen", "orden_pendiente", "decision_pendiente"}
+    assert tablas == {"estudiantes", "planes", "actividades", "franjas", "sesiones", "resumen", "orden_pendiente", "decision_pendiente",
+                      "propuesta", "retro", "retro_actividades", "ultima_visita", "sesiones_hechas", "plan_anterior"}
 
 
 def test_reconectar_no_borra_nada():
@@ -415,6 +416,33 @@ def test_si_guardar_el_plan_falla_la_decision_sigue():
     assert leer_decision_pendiente(con, e) == d
 
 
+def test_eliminar_plan_borra_todo_y_conserva_al_estudiante():
+    """Eliminar el plan borra plan, horario, orden y decisión pendientes, pero el identificador sigue existiendo."""
+    con = base()
+    e = nuevo_estudiante(con)
+    p, r = ejemplo()
+    guardar_plan(con, e, p, INICIO, r, [r.sesiones[0]])
+    guardar_orden_pendiente(con, e, ORDEN_MOVER)
+    guardar_decision_pendiente(con, e, decision_ejemplo())
+    eliminar_plan(con, e)
+    assert cargar_plan(con, e) is None and leer_decision_pendiente(con, e) is None and tomar_orden_pendiente(con, e) is None
+    assert all(contar(con, t) == 0 for t in ("planes", "actividades", "franjas", "sesiones", "resumen", "orden_pendiente", "decision_pendiente"))
+    assert existe_estudiante(con, e)
+    eliminar_plan(con, e)       # sin plan no pasa nada
+
+
+def test_eliminar_plan_no_toca_a_otro_estudiante():
+    """Solo se borra lo del estudiante indicado."""
+    con = base()
+    a, b = nuevo_estudiante(con), nuevo_estudiante(con)
+    p, r = ejemplo()
+    guardar_plan(con, a, p, INICIO, r)
+    guardar_plan(con, b, p, INICIO, r)
+    guardar_decision_pendiente(con, b, decision_ejemplo())
+    eliminar_plan(con, a)
+    assert cargar_plan(con, a) is None and cargar_plan(con, b) is not None and leer_decision_pendiente(con, b) is not None
+
+
 # --- Planes aleatorios ----------------------------------------------------------------------------
 def test_planes_aleatorios_se_guardan_y_recuperan_sin_diferencias():
     """874 planes al azar entre 5 estudiantes, con fijadas al azar: cada uno recupera su último plan y no quedan filas de los anteriores."""
@@ -438,8 +466,9 @@ def test_planes_aleatorios_se_guardan_y_recuperan_sin_diferencias():
     ultimo, guardados = {}, 0
     for _ in range(1000):
         p = plan_aleatorio()
-        if validar(p, INICIO).estado == Estado.INVIABLE:
-            continue
+        v = validar(p, INICIO)
+        if v.estado == Estado.INVIABLE or any(a.codigo in ("R1B_DENTRO_DE_TOLERANCIA", "R2B_ENTREGA_URGENTE") for a in v.advertencias):
+            continue                # los mismos planes que antes de la tolerancia de la fase 2
         r = asignar(p, [prediccion_aleatoria() for _ in p.actividades], INICIO)
         fijadas = [s for s in r.sesiones if rng_fijadas.random() < 0.2]
         e = rng.choice(estudiantes)
@@ -455,3 +484,115 @@ def test_planes_aleatorios_se_guardan_y_recuperan_sin_diferencias():
     assert contar(con, "actividades") == sum(len(p.actividades) for p, _, _ in ultimo.values())
     assert contar(con, "sesiones") == sum(len(r.sesiones) for _, r, _ in ultimo.values())
     assert con.execute("SELECT COUNT(*) FROM sesiones WHERE fijada = 1").fetchone()[0] == sum(len(fj) for _, _, fj in ultimo.values())
+
+
+# --- Fase 2: estudiantes inactivos (StudyFlow_Persistencia.ipynb, paso 9) -------------------------
+def test_limpiar_inactivos():
+    """Se borra el que no vuelve en 7 días con todo lo suyo; el que volvió, el recién creado y las calificaciones se quedan."""
+    from studyflow.persistencia import (existe_estudiante, guardar_propuesta, guardar_retro, iniciar_propuesta, leer_propuesta,
+                                        limpiar_inactivos, registrar_visita)
+    from studyflow.retroalimentacion import armar_retro
+    from test_retroalimentacion import ejemplo as ejemplo_retro
+    con, (prop, p1, h1) = base(), ejemplo_retro()
+    dia1 = datetime(2026, 12, 1, 10, 0)
+    viejo, activo, nuevo = nuevo_estudiante(con), nuevo_estudiante(con), nuevo_estudiante(con)
+    con.execute("UPDATE estudiantes SET creado_en = ? WHERE id IN (?, ?)", (dia1.isoformat(), viejo, activo))
+    for e in (viejo, activo):
+        guardar_plan(con, e, p1, INICIO, h1)
+        iniciar_propuesta(con, e)
+        guardar_propuesta(con, e, prop)
+        registrar_visita(con, e, dia1)
+    guardar_retro(con, viejo, armar_retro(4, p1, h1, [], prop, 0, "abc", INICIO))
+    registrar_visita(con, activo, dia1 + timedelta(days=6))
+    assert limpiar_inactivos(con, dia1 + timedelta(days=7, minutes=1)) == 1
+    assert not existe_estudiante(con, viejo) and existe_estudiante(con, activo) and existe_estudiante(con, nuevo)
+    assert cargar_plan(con, viejo) is None and leer_propuesta(con, viejo) is None
+    assert contar(con, "planes") == 1 and contar(con, "ultima_visita") == 1 and contar(con, "retro") == 1
+
+
+def test_sin_visita_cuenta_la_creacion():
+    """Un estudiante creado antes de la tabla de visitas se mide por su fecha de creación."""
+    from studyflow.persistencia import existe_estudiante, limpiar_inactivos
+    con = base()
+    e = nuevo_estudiante(con)
+    con.execute("UPDATE estudiantes SET creado_en = ? WHERE id = ?", ("2026-11-01T08:00:00", e))
+    assert limpiar_inactivos(con, datetime(2026, 11, 8, 7, 59)) == 0
+    assert limpiar_inactivos(con, datetime(2026, 11, 8, 8, 1)) == 1 and not existe_estudiante(con, e)
+
+
+# --- Sesiones hechas ------------------------------------------------------------------------------
+def test_marcar_hecha():
+    """Se marca y se desmarca; leer solo devuelve las que siguen en el horario; un plan nuevo o eliminar el horario las borra."""
+    from studyflow.persistencia import borrar_hechas, leer_hechas, marcar_hecha
+    con, (p, r) = base(), ejemplo()
+    e = nuevo_estudiante(con)
+    guardar_plan(con, e, p, INICIO, r)
+    a, b = r.sesiones[0], r.sesiones[1]
+    marcar_hecha(con, e, a)
+    marcar_hecha(con, e, b)
+    marcar_hecha(con, e, a)                                   # dos veces no duplica
+    assert leer_hechas(con, e, r.sesiones) == [a, b] and contar(con, "sesiones_hechas") == 2
+    marcar_hecha(con, e, b, hecha=False)
+    assert leer_hechas(con, e, r.sesiones) == [a]
+    assert leer_hechas(con, e, r.sesiones[1:]) == []           # la sesión ya no está en el horario: no aparece
+    borrar_hechas(con, e)
+    assert contar(con, "sesiones_hechas") == 0
+    marcar_hecha(con, e, a)
+    eliminar_plan(con, e)
+    assert contar(con, "sesiones_hechas") == 0
+
+
+def test_las_hechas_sobreviven_a_guardar_el_plan():
+    """guardar_plan reemplaza las sesiones en cada cambio; la marca sigue porque cuelga del estudiante."""
+    from studyflow.persistencia import borrar_hechas, leer_hechas, marcar_hecha
+    con, (p, r) = base(), ejemplo()
+    e = nuevo_estudiante(con)
+    guardar_plan(con, e, p, INICIO, r)
+    marcar_hecha(con, e, r.sesiones[0])
+    guardar_plan(con, e, p, INICIO, r)
+    assert leer_hechas(con, e, cargar_plan(con, e).horario.sesiones) == [r.sesiones[0]]
+
+
+# --- Deshacer el último cambio -------------------------------------------------------------------
+def mismo(a, b) -> bool:
+    """Igual salvo la hora en que se guardó."""
+    return a.model_dump(exclude={"actualizado_en"}) == b.model_dump(exclude={"actualizado_en"})
+
+
+def test_deshacer_vuelve_exactamente_al_estado_anterior():
+    """Se guarda la copia, se aplica el cambio, y al escribir la copia el plan queda igual que antes; luego no queda nada que deshacer."""
+    from studyflow.persistencia import PlanGuardado, borrar_anterior, guardar_anterior, leer_anterior
+    con, (p, r) = base(), ejemplo()
+    e = nuevo_estudiante(con)
+    guardar_plan(con, e, p, INICIO, r, [r.sesiones[0]])
+    antes = cargar_plan(con, e)
+    guardar_anterior(con, e, antes, "Listo: quité la primera sesión.")
+    cambiado = r.model_copy(update={"sesiones": r.sesiones[1:]})
+    guardar_plan(con, e, p, INICIO, cambiado)
+    assert not mismo(cargar_plan(con, e), antes)
+    a = leer_anterior(con, e)
+    assert a.cambio == "Listo: quité la primera sesión." and mismo(a.guardado, antes)
+    g = a.guardado
+    guardar_plan(con, e, g.plan, g.fecha_inicio, g.horario, g.fijadas)
+    borrar_anterior(con, e)
+    assert mismo(cargar_plan(con, e), antes) and cargar_plan(con, e).fijadas == [r.sesiones[0]]
+    assert leer_anterior(con, e) is None
+
+
+def test_solo_se_recuerda_el_ultimo_y_eliminar_lo_borra():
+    """Una segunda copia reemplaza la primera; eliminar el horario o borrar al estudiante la borran."""
+    from studyflow.persistencia import PlanGuardado, borrar_anterior, guardar_anterior, leer_anterior
+    con, (p, r) = base(), ejemplo()
+    e = nuevo_estudiante(con)
+    guardar_plan(con, e, p, INICIO, r)
+    guardar_anterior(con, e, cargar_plan(con, e), "primero")
+    guardar_anterior(con, e, cargar_plan(con, e), "segundo")
+    assert contar(con, "plan_anterior") == 1 and leer_anterior(con, e).cambio == "segundo"
+    guardar_plan(con, e, p, INICIO, r)                         # guardar el plan no la toca: cuelga del estudiante
+    assert leer_anterior(con, e) is not None
+    eliminar_plan(con, e)
+    assert leer_anterior(con, e) is None
+    guardar_plan(con, e, p, INICIO, r)
+    guardar_anterior(con, e, cargar_plan(con, e), "otra")
+    con.execute("DELETE FROM estudiantes WHERE id = ?", (e,))
+    assert contar(con, "plan_anterior") == 0

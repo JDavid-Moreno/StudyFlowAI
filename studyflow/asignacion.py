@@ -1,4 +1,4 @@
-"""Capa de asignación determinista: modelos y algoritmo. Ver StudyFlow_CapaAsignacion.ipynb, pasos 2 y 3."""
+"""Capa de asignación determinista: modelos, algoritmo y desvío de las entregas urgentes. Ver StudyFlow_CapaAsignacion.ipynb, pasos 2, 3 y 7."""
 from datetime import date, time
 from enum import Enum
 from math import ceil, floor
@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from studyflow.disponibilidad import BLOQUE_MIN, minutos
 from studyflow.models import Actividad, DisponibilidadDia, Nivel, PlanEntrada
+from studyflow.validador import urgentes
 
 TRAMOS = 3
 SESION_MIN = 60  # minutos: toda sesión dura al menos esto, salvo que no quede otra (media hora suelta, hueco de 30 min)
@@ -384,3 +385,17 @@ def _asignar(plan: PlanEntrada, predicciones: list[Prediccion], fecha_inicio: da
 
     sesiones.sort(key=lambda s: (s.dia, s.inicio))
     return ResultadoAsignacion(sesiones=sesiones, actividades=resumen)
+
+
+PRIORIDAD_URGENTE = 1.0
+PERFIL_URGENTE = [1.0, 0.0, 0.0]    # todo en el primer tramo de la ventana: lo antes posible
+
+
+def desviar(plan: PlanEntrada, fecha_inicio: date, mlp) -> list[Prediccion]:
+    """Predicciones en el orden de `plan.actividades`. Las entregas urgentes (1 o 2 días, R2B) no pasan por el MLP:
+    reciben una predicción fija (primero y lo antes posible); el MLP ve el plan sin ellas."""
+    urg = urgentes(plan, fecha_inicio)
+    resto = [a for a in plan.actividades if a.nombre not in urg]
+    red = iter(mlp.predecir(plan.model_copy(update={"actividades": resto}), fecha_inicio) if resto else [])
+    return [Prediccion(prioridad=PRIORIDAD_URGENTE, perfil=PERFIL_URGENTE) if a.nombre in urg else next(red)
+            for a in plan.actividades]

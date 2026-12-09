@@ -225,3 +225,10 @@ __marimo__/
 
 # StudyFlow: bases de datos SQLite (guardan datos de estudiantes)
 *.db
+
+# Variables para probar la imagen de Docker en local (llevan la clave de OpenAI)
+docker.env
+
+# Pruebas del front con Playwright
+front/test-results/
+front/playwright-report/

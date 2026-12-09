@@ -1,4 +1,4 @@
-"""Capa de asignación. Ver StudyFlow_CapaAsignacion.ipynb, pasos 2.1, 3.1, 4 y 5."""
+"""Capa de asignación. Ver StudyFlow_CapaAsignacion.ipynb, pasos 2.1, 3.1, 4, 5 y 7.1."""
 import random
 from datetime import date
 
@@ -7,7 +7,7 @@ import pytest
 from conftest import INICIO, act, dia, dias, f, franjas, plan, plan_captura, pr, rechaza, verificar
 from studyflow.asignacion import (EstadoAsignacion, Prediccion, Sesion, _a_sesiones, _ajustar_a_capacidad, _asignar, _bloques_dia, _completar,
                                   _corridas, _costo, _dividir_dias, _limpiar_cortas, _ordenar, _parejas, _repartir_en_dias, _repartir_tramos,
-                                  _ubicar_unica, _valida, asignar)
+                                  _ubicar_unica, _valida, asignar, desviar, PERFIL_URGENTE)
 from studyflow.disponibilidad import capacidad_dia, minutos
 from studyflow.models import Actividad, PlanEntrada
 from studyflow.validador import Estado, validar
@@ -433,8 +433,67 @@ def test_planes_aleatorios():
         if not d["disponibilidad"]:
             continue
         p = PlanEntrada(**d)
-        if validar(p, INICIO).estado == Estado.INVIABLE:
-            continue
+        v = validar(p, INICIO)
+        if v.estado == Estado.INVIABLE or any(a.codigo in ("R1B_DENTRO_DE_TOLERANCIA", "R2B_ENTREGA_URGENTE") for a in v.advertencias):
+            continue                # los que entran solo por la tolerancia de la fase 2 se prueban en la capa de órdenes
         factibles += 1
         verificar(d, asignar(p, [prediccion_aleatoria() for _ in p.actividades], INICIO), INICIO)
     assert factibles == 1732    # mismo número que en el notebook
+
+
+# --- Fase 2: desvío de las entregas urgentes (StudyFlow_CapaAsignacion.ipynb, paso 7.1) -----------
+class MLPEspia:
+    """Hace las veces del MLP: prioridad fija y perfil parejo para todas; guarda los nombres que recibe."""
+
+    def __init__(self, prioridad=0.99):
+        self.prioridad, self.vistas = prioridad, []
+
+    def predecir(self, plan, fecha_inicio):
+        self.vistas.append([a.nombre for a in plan.actividades])
+        return [pr(self.prioridad, UNIF) for _ in plan.actividades]
+
+
+def horas_por_dia(r, nombre):
+    out = {}
+    for s in r.sesiones:
+        if s.actividad == nombre:
+            n = (s.dia - INICIO).days
+            out[n] = out.get(n, 0) + (minutos(s.fin) - minutos(s.inicio)) / 60
+    return out
+
+
+def con_desvio(actividades, disp=None, mlp=None):
+    d = plan(actividades, disp or dias(0, 10))
+    p, mlp = PlanEntrada(**d), mlp or MLPEspia()
+    pred = desviar(p, INICIO, mlp)
+    r = asignar(p, pred, INICIO)
+    verificar(d, r, INICIO)
+    return pred, r, mlp
+
+
+def test_el_mlp_no_ve_las_urgentes():
+    pred, r, mlp = con_desvio([act("Taller", 7, 4), act("Quiz", 2, 2), act("Lectura", 9, 2), act("Mini", 1, 1)])
+    assert mlp.vistas == [["Taller", "Lectura"]]
+    assert [x.prioridad for x in pred] == [0.99, 1.0, 0.99, 1.0] and pred[1].perfil == PERFIL_URGENTE
+    assert horas_por_dia(r, "Mini") == {0: 1} and horas_por_dia(r, "Quiz") == {0: 2}
+    assert all(a.estado == EstadoAsignacion.ASIGNADA for a in r.actividades)
+
+
+def test_todas_urgentes_sin_mlp():
+    _, r, mlp = con_desvio([act("Quiz A", 1, 2), act("Quiz B", 2, 3)])
+    assert mlp.vistas == [] and horas_por_dia(r, "Quiz A") == {0: 2} and horas_por_dia(r, "Quiz B") == {0: 1, 1: 2}
+
+
+@pytest.mark.parametrize("actividades, disp, nombre, esperado", [
+    ([act("Parcial", 2, 5, "alta", "alta"), act("Taller", 6, 3)], None, "Parcial", {0: 3, 1: 2}),           # lo que no cabe, al día 2
+    ([act("Taller", 7, 6), act("Quiz", 2, 3)], None, "Quiz", {0: 3}),                                       # el MLP no le gana el día 0
+    ([act("Lectura", 4, 2, "baja", "baja")], dias(0, 1) + dias(2, 3) + dias(5, 7), "Lectura", {0: 2}),       # día vacío en medio
+], ids=["dos días", "primero que la normal", "día vacío en medio"])
+def test_urgente_lo_antes_posible(actividades, disp, nombre, esperado):
+    assert horas_por_dia(con_desvio(actividades, disp)[1], nombre) == esperado
+
+
+def test_empate_con_prioridad_uno():
+    """Una normal con prioridad 1 del MLP no pasa por delante: el desempate es la fecha límite."""
+    _, r, _ = con_desvio([act("Taller", 7, 6), act("Quiz", 2, 3)], mlp=MLPEspia(1.0))
+    assert horas_por_dia(r, "Quiz") == {0: 3}
