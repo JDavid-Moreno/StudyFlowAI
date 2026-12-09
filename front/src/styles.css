@@ -432,6 +432,7 @@ body:has(.privacidad){padding-bottom:110px}
 .otro-dispositivo input{flex:1;min-width:0;font-size:13px;padding:8px 10px;border:1px solid var(--borde);border-radius:10px;background:var(--fondo-col);color:var(--texto)}
 .otro-dispositivo .advertencia{font-size:13px;color:var(--rojo-texto)}
 
-/* --- Deshacer: arriba a la derecha del calendario, bajo el consejo --- */
-.deshacer-barra{display:flex;justify-content:flex-end;margin:-4px 0 10px}
+/* --- Deshacer: arriba a la izquierda del calendario, bajo el consejo; solo la flecha --- */
+.deshacer-barra{display:flex;justify-content:flex-start;margin:-4px 0 10px}
+.btn-deshacer{width:40px;height:40px;padding:0;font-size:20px;line-height:1;display:inline-flex;align-items:center;justify-content:center;border-radius:12px}
 @media print{.deshacer-barra{display:none}}

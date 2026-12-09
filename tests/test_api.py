@@ -49,7 +49,9 @@ def test_sirve_el_front_compilado_sin_tapar_la_api(tmp_path):
     with c:
         pagina = c.get("/?id=abc")
         assert pagina.status_code == 200 and "StudyFlow" in pagina.text and pagina.headers["content-type"].startswith("text/html")
-        assert c.get("/assets/app.js").status_code == 200
+        assert pagina.headers["cache-control"] == "no-cache"                     # una versión nueva se ve al recargar
+        js = c.get("/assets/app.js")
+        assert js.status_code == 200 and "immutable" in js.headers["cache-control"]
         assert c.get("/salud").json()["estado"] == "ok"
         assert c.post("/estudiantes").status_code == 201
         assert c.get("/no-existe.txt").status_code == 404

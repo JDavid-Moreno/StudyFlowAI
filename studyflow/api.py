@@ -271,7 +271,16 @@ def crear_app(config: Config | None = None, mlp: Predictor | None = None, llamar
     # Se monta al final para que las rutas de la API tengan prioridad; "/" devuelve index.html.
     if config.carpeta_front:
         from fastapi.staticfiles import StaticFiles
-        app.mount("/", StaticFiles(directory=config.carpeta_front, html=True), name="front")
+
+        class Front(StaticFiles):
+            """index.html sin caché (así el navegador ve enseguida una versión nueva); los archivos de assets/ llevan su huella en el
+            nombre, así que pueden guardarse en caché sin riesgo."""
+            async def get_response(self, path: str, scope):
+                r = await super().get_response(path, scope)
+                r.headers["Cache-Control"] = "public, max-age=31536000, immutable" if path.startswith("assets/") else "no-cache"
+                return r
+
+        app.mount("/", Front(directory=config.carpeta_front, html=True), name="front")
 
     return app
 

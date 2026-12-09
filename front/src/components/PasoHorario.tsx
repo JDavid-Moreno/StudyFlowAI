@@ -331,7 +331,12 @@ export function PasoHorario(p: Props) {
           </div>
           {estado.deshacer && (
             <div className="deshacer-barra">
-              <button className="btn btn-sec btn-chico" onClick={pedirDeshacer} title={estado.deshacer}>↶ Deshacer último cambio</button>
+              <button className="btn btn-principal btn-deshacer" onClick={pedirDeshacer} title={`Deshacer último cambio: ${estado.deshacer}`} aria-label="Deshacer último cambio">
+                <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
+                  <path d="M12 6 A7 7 0 1 1 5.94 9.5" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" />
+                  <polygon points="7.2,6 12.6,2.4 12.6,9.6" fill="currentColor" />
+                </svg>
+              </button>
             </div>
           )}
 

@@ -130,7 +130,7 @@ test('deshacer: un cambio desde el calendario se deshace una vez y el horario qu
   await page.getByRole('button', { name: /Generar/ }).click();
   const sesiones = page.locator('.sesion');
   await sesiones.first().waitFor();
-  const deshacer = page.getByRole('button', { name: '↶ Deshacer último cambio' });
+  const deshacer = page.getByRole('button', { name: 'Deshacer último cambio' });
   await expect(deshacer).toHaveCount(0);                                         // crear el plan no se deshace
   const antes = await sesiones.evaluateAll((xs) => xs.map((x) => x.getAttribute('aria-label')));
 
