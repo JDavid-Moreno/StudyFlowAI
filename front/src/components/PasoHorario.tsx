@@ -329,6 +329,11 @@ export function PasoHorario(p: Props) {
               ? 'Elige la sesión con la que quieres intercambiar. Esc para cancelar.'
               : 'Arrastra una sesión a otro día u hora y queda donde la sueltes, o encima de otra para intercambiarlas. Con un clic eliges la hora. Las sesiones con borde punteado están fijadas (las moviste tú).'}
           </div>
+          {estado.deshacer && (
+            <div className="deshacer-barra">
+              <button className="btn btn-sec btn-chico" onClick={pedirDeshacer} title={estado.deshacer}>↶ Deshacer último cambio</button>
+            </div>
+          )}
 
           <div className="cal-scroll">
             <div className="cal-ancho" id="cal">
@@ -435,7 +440,6 @@ export function PasoHorario(p: Props) {
           </div>
 
           <div className="acciones">
-            {estado.deshacer && <button className="btn btn-sec" onClick={pedirDeshacer} title={estado.deshacer}>↶ Deshacer último cambio</button>}
             <button className="btn btn-sec" onClick={calendario}>Agregar a mi calendario</button>
             <button className="btn btn-sec" onClick={descargar}>Descargar PDF</button>
             {!modoSimulado && <button className="btn btn-sec" onClick={otroDispositivo}>Seguir en otro dispositivo</button>}
