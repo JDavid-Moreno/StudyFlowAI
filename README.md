@@ -207,10 +207,10 @@ Resultados en el conjunto de prueba:
 |                  | Spearman prioridad | R² prioridad | MAE reparto (inicio / medio / final) |
 |------------------|--------------------|--------------|--------------------------------------|
 | Regresión lineal | 0.968              | 0.954        | 0.0029 / 0.0006 / 0.0023             |
-| **Red neuronal** | **0.981**          | **0.997**    | **0.0017 / 0.0009 / 0.0013**         |
+| **Red neuronal** | **0.981**          | **0.997**    | **0.0013 / 0.0007 / 0.0011**         |
 | Objetivo         | ≥ 0.90             | n/a          | ≤ 0.05                               |
 
-Los objetivos se cumplen con margen, pero la regresión lineal también los cumple. Lo que justifica la red es la prioridad: en las actividades más urgentes el error baja de 0.060 a 0.0075.
+Los objetivos se cumplen con margen, pero la regresión lineal también los cumple. Lo que justifica la red es la prioridad: en las actividades más urgentes el error baja de 0.060 a 0.0078.
 
 **Límite:** la red aprende la regla del profesor heurístico, no preferencias reales de estudiantes.
 

@@ -6,7 +6,7 @@ from typing import Literal
 from pydantic import BaseModel
 
 from studyflow.asignacion import ResultadoAsignacion, Sesion
-from studyflow.interprete import Llamar, Opcion, Orden, OrdenValida, contexto_del_plan, interpretar
+from studyflow.interprete import Llamar, Opcion, Orden, OrdenValida, Turno, contexto_del_plan, interpretar
 from studyflow.models import PlanEntrada
 from studyflow.ordenes import Decision, PlanVigente, Predictor, ResultadoOrden, _bloques, aplicar, crear_plan, marcar_no_hecha, \
     proponer_recorte, texto_recorte
@@ -117,13 +117,21 @@ class Servicio:
             r.mensaje = CREADO
         return self._guardar(e, r, deshacible=False)
 
-    def mensaje(self, e: str, texto: str) -> Respuesta:
-        """Un mensaje del chat: se interpreta y, si cambia algo, queda esperando confirmación."""
+    def mensaje(self, e: str, texto: str, historial: list[Turno] | None = None) -> Respuesta:
+        """Un mensaje del chat: se interpreta (con los últimos mensajes de la página, que no se guardan) y, si cambia algo, queda esperando confirmación."""
         vigente, d = self._cargar(e)
         base = d.propuesto if d else vigente          # con una decisión abierta, las órdenes se aplican sobre el plan propuesto
-        r = interpretar(texto, contexto_del_plan(base.plan if base else None, self.ahora.date(), d.opciones if d else None), self.llamar)
+        r = interpretar(texto, contexto_del_plan(base.plan if base else None, self.ahora.date(), d.opciones if d else None), self.llamar,
+                        historial)
         if not isinstance(r, OrdenValida):
             return Respuesta(tipo=r.tipo, mensaje=r.mensaje, estado=self.estado(e))
+        if r.orden.accion == "deshacer":              # no es una orden de la capa de órdenes: la resuelve el servicio con la copia guardada
+            anterior = leer_anterior(self.con, e)
+            if anterior is None or cargar_plan(self.con, e) is None:
+                return Respuesta(tipo="rechazada", mensaje=SIN_DESHACER, estado=self.estado(e))
+            guardar_orden_pendiente(self.con, e, r.orden)
+            return Respuesta(tipo="confirmacion", estado=self.estado(e),
+                             mensaje=f"Entendí: volver a como estaba tu horario antes del último cambio ({anterior.cambio}). ¿Confirmas?")
         if not r.requiere_confirmacion or vigente is None or r.orden.accion == "crear_plan":
             return self._guardar(e, aplicar(vigente, r.orden, self.ahora, self.mlp, d))     # sin plan o desde el chat: se rechaza sin preguntar
         confirmacion = r.confirmacion
@@ -144,6 +152,8 @@ class Servicio:
         orden = tomar_orden_pendiente(self.con, e)
         if orden is None:
             return Respuesta(tipo="sin_pendiente", mensaje=SIN_PENDIENTE, estado=self.estado(e))
+        if orden.accion == "deshacer":
+            return self.deshacer(e)
         vigente, d = self._cargar(e)
         return self._guardar(e, aplicar(vigente, orden, self.ahora, self.mlp, d))
 

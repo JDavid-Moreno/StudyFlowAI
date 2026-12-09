@@ -143,6 +143,20 @@ def test_mover_y_no_hecha_por_http(tmp_path):
         assert c.post("/deshacer", headers=h).json()["tipo"] == "rechazada"                     # solo un nivel
 
 
+def test_el_historial_llega_al_interprete_cortado(tmp_path):
+    """El chat manda sus últimos mensajes: se usan los últimos 7, cada uno de hasta 500 caracteres, y no se guardan."""
+    c, llm = cliente(tmp_path, {"accion": "consultar_horario"})
+    with c:
+        h = nuevo(c)
+        c.post("/plan", json={"plan": plan_json()}, headers=h)
+        historial = [{"rol": "estudiante", "texto": f"m{k}"} for k in range(10)] + [{"rol": "asistente", "texto": "y" * 900}]
+        r = c.post("/mensaje", json={"texto": "¿qué tengo?", "historial": historial}, headers=h)
+        assert r.status_code == 200
+        contenido = next(x for x, n in zip(llm.contenidos, llm.llamadas) if n == "OrdenLLM")
+        assert "estudiante: m3\n" not in contenido and "estudiante: m4\n" in contenido and "y" * 500 + "\n</conversacion_previa>" in contenido
+        assert c.post("/mensaje", json={"texto": "hola", "historial": [{"rol": "sistema", "texto": "x"}]}, headers=h).status_code == 422
+
+
 def test_mensaje_vacio_o_largo_se_rechaza_sin_llamar_al_llm(tmp_path):
     """Los 500 caracteres se validan en la entrada: ni se llama al LLM."""
     c, llm = cliente(tmp_path)

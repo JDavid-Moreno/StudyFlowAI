@@ -7,6 +7,7 @@ from conftest import LLMGuion, PredictorFijo, act, dias, f, plan
 from studyflow.asignacion import Sesion
 from studyflow.models import PlanEntrada
 from studyflow.persistencia import conectar, leer_propuesta, tomar_orden_pendiente
+from studyflow.interprete import Turno
 from studyflow.servicio import AVISO_REEMPLAZO, CIERRE, CREADO, DESHECHO, SIN_DESHACER, Servicio
 
 AHORA = datetime(2026, 11, 2, 8, 0)      # lunes, antes de la primera franja
@@ -295,6 +296,21 @@ def test_deshacer_descarta_lo_pendiente_y_un_plan_nuevo_lo_borra(con):
     s.intercambiar(e, HOY + timedelta(days=3), time(18), HOY, time(20))
     assert s.estado(e).deshacer is not None
     assert s.crear_plan(e, plan_base(), reemplazar=True).estado.deshacer is None
+
+
+def test_deshacer_por_chat(con):
+    """Sin cambio guardado se responde de una vez; con cambio, la confirmación dice cuál fue y al confirmar vuelve como estaba."""
+    e, s = con_plan(con)
+    s1, _ = servicio(con, {"accion": "deshacer"})
+    r = s1.mensaje(e, "déjalo como estaba")
+    assert r.tipo == "rechazada" and r.mensaje == SIN_DESHACER and tomar_orden_pendiente(con, e) is None
+    antes = s.estado(e)
+    cambio = s.intercambiar(e, HOY + timedelta(days=3), time(18), HOY, time(20))
+    s2, llm = servicio(con, {"accion": "deshacer"})
+    r = s2.mensaje(e, "déjalo como estaba", [Turno(rol="estudiante", texto="intercambia eso"), Turno(rol="asistente", texto="Listo.")])
+    assert r.tipo == "confirmacion" and cambio.mensaje in r.mensaje and "<conversacion_previa>" in llm.contenidos[0]
+    d = s.confirmar(e, True)
+    assert d.tipo == "aplicada" and d.estado.horario == antes.horario and d.estado.deshacer is None
 
 
 def test_eliminar_plan_deja_el_estado_vacio(con):

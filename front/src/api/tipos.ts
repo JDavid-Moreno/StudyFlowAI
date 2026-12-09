@@ -114,6 +114,12 @@ export interface MoverCuerpo {
   hora_origen?: string | null;
 }
 
+/** Un mensaje anterior del chat de la página. Solo viaja con el mensaje actual; no se guarda en ningún lado. */
+export interface Turno {
+  rol: 'estudiante' | 'asistente';
+  texto: string;
+}
+
 export interface Lugar {
   dia: string;
   hora: string;
@@ -124,7 +130,8 @@ export interface ClienteApi {
   /** Estado guardado del estudiante (vacío si aún no tiene identificador). */
   estado(): Promise<Estado>;
   crearPlan(plan: PlanEntrada, reemplazar: boolean): Promise<Respuesta>;
-  mensaje(texto: string): Promise<Respuesta>;
+  /** `historial`: los últimos mensajes del chat, para que el asistente entienda correcciones y respuestas. */
+  mensaje(texto: string, historial?: Turno[]): Promise<Respuesta>;
   confirmar(aceptar: boolean): Promise<Respuesta>;
   mover(cuerpo: MoverCuerpo): Promise<Respuesta>;
   intercambiar(a: Lugar, b: Lugar): Promise<Respuesta>;

@@ -6,6 +6,7 @@ from collections import defaultdict, deque
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
+from typing import Literal
 from zoneinfo import ZoneInfo
 
 from dotenv import find_dotenv, load_dotenv
@@ -14,7 +15,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, field_validator
 
 from studyflow.asignacion import Sesion
-from studyflow.interprete import MAX_CHARS, Llamar
+from studyflow.interprete import MAX_CHARS, MAX_HISTORIAL, Llamar, Turno
 from studyflow.models import PlanEntrada
 from studyflow.ordenes import Predictor
 from studyflow.persistencia import DIAS_INACTIVO, conectar, existe_estudiante, limpiar_inactivos, registrar_visita
@@ -43,8 +44,25 @@ class NuevoPlan(BaseModel):
     reemplazar: bool = False          # el front lo envía en true después de que el estudiante confirma el reemplazo
 
 
+class TurnoChat(BaseModel):
+    """Un mensaje anterior del chat de la página. No se guarda: solo sirve para interpretar el mensaje actual."""
+    rol: Literal["estudiante", "asistente"]
+    texto: str = ""
+
+    @field_validator("texto")
+    @classmethod
+    def cortar(cls, v: str) -> str:
+        return v[:MAX_CHARS]
+
+
 class Mensaje(BaseModel):
     texto: str = Field(min_length=1, max_length=MAX_CHARS)
+    historial: list[TurnoChat] = Field(default=[], max_length=50)   # los últimos mensajes del chat; se usan los últimos MAX_HISTORIAL
+
+    @field_validator("historial")
+    @classmethod
+    def ultimos(cls, v: list[TurnoChat]) -> list[TurnoChat]:
+        return v[-MAX_HISTORIAL:]
 
 
 class Confirmacion(BaseModel):
@@ -212,7 +230,7 @@ def crear_app(config: Config | None = None, mlp: Predictor | None = None, llamar
     @app.post("/mensaje")
     def mensaje(cuerpo: Mensaje, x_estudiante_id: str = Header()) -> Respuesta:
         with servicio(x_estudiante_id) as s:
-            return s.mensaje(x_estudiante_id, cuerpo.texto)
+            return s.mensaje(x_estudiante_id, cuerpo.texto, [Turno(rol=t.rol, texto=t.texto) for t in cuerpo.historial])
 
     @app.post("/confirmacion")
     def confirmacion(cuerpo: Confirmacion, x_estudiante_id: str = Header()) -> Respuesta:

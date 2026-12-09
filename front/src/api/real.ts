@@ -2,7 +2,7 @@
 // El identificador del estudiante se crea con POST /estudiantes la primera vez que hace falta,
 // se guarda en el navegador y viaja en el encabezado X-Estudiante-Id.
 
-import type { ClienteApi, Estado, Lugar, MoverCuerpo, PlanEntrada, Respuesta, Sesion } from './tipos';
+import type { ClienteApi, Estado, Lugar, MoverCuerpo, PlanEntrada, Respuesta, Sesion, Turno } from './tipos';
 import { ErrorApi } from './tipos';
 
 // En Docker el front se compila con VITE_API_URL=/ : la API está en la misma dirección que la página.
@@ -116,7 +116,7 @@ export const apiReal: ClienteApi = {
     return normalizarEstado(await pedir<Estado>('GET', '/estado', undefined, id));
   },
   crearPlan: (plan: PlanEntrada, reemplazar: boolean) => accion('/plan', { plan, reemplazar }),
-  mensaje: (texto: string) => accion('/mensaje', { texto }),
+  mensaje: (texto: string, historial: Turno[] = []) => accion('/mensaje', { texto, historial }),
   confirmar: (aceptar: boolean) => accion('/confirmacion', { aceptar }),
   mover: (c: MoverCuerpo) => accion('/sesiones/mover', c),
   intercambiar: (a: Lugar, b: Lugar) => accion('/sesiones/intercambiar', { a, b }),
