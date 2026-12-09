@@ -2,7 +2,7 @@
 
 Interfaz web de StudyFlow AI hecha con React, TypeScript y Vite. Es la versión final del diseño (`docs/prototipo/studyflow_prototipo_v2.html`).
 
-**Estado actual: conectado a la API.** Por defecto habla con FastAPI en `http://localhost:8000` (`src/api/real.ts`). Con `VITE_API_MODO=simulada` usa el cliente simulado (`src/api/simulada.ts`), útil para trabajar solo el diseño sin levantar el back.
+**Estado actual: conectado a la API.** Por defecto habla con FastAPI en `http://localhost:8000` (`src/api/real.ts`). Con `VITE_API_MODO=simulada` usa el cliente simulado (`src/api/simulada.ts`), útil para trabajar solo el diseño sin levantar el back. En Docker se compila con `VITE_API_URL=/`: la API sirve la página y el front le habla en la misma dirección (ver *Con Docker* en el README principal).
 
 ## Requisitos
 
@@ -44,7 +44,7 @@ Abre `http://localhost:5173`. Para cambiar la dirección de la API o usar el mod
 front/
 ├── index.html
 ├── playwright.config.ts          # prueba de humo: levanta Vite con el cliente simulado en el puerto 5174
-├── e2e/humo.spec.ts              # las 6 pruebas de humo
+├── e2e/humo.spec.ts              # las 7 pruebas de humo
 ├── public/logo.png               # ícono de la pestaña
 └── src/
     ├── main.tsx                  # punto de entrada
@@ -109,6 +109,14 @@ No se usan carpetas llamadas `lib`, `build` ni `dist` dentro de `src`, porque el
 - **Bloques y sesiones:** la API marca sesiones, y un bloque del calendario puede tener varias. El front marca, una por una, las sesiones del bloque que ya empezaron; el bloque cuenta como hecho cuando todas ellas lo están (`bloqueHecho` en `utils/horario.ts`).
 - **Tu avance** (`Avance.tsx`, debajo del calendario): por actividad, las horas hechas sobre las del plan (*3 h / 4 h hechas*, en verde con *✓ Completa* al llegar), cuántas sesiones ya empezaron sin confirmar, la entrega (*en 3 días*) y la racha *🔥 N días seguidos* con al menos una sesión hecha. La racha cuenta hacia atrás desde hoy, o desde ayer si hoy todavía no marca nada, así no se rompe en la mañana. No sale en el PDF.
 
+## Deshacer el último cambio
+
+Después de cualquier cambio aplicado (del chat o del calendario), `GET /estado` trae `deshacer` con el mensaje de ese cambio. Mientras lo traiga, arriba a la izquierda del calendario, debajo de las indicaciones, aparece un botón cuadrado azul con la flecha circular (un SVG dentro del botón, así no depende de ninguna fuente). Al pasar el mouse dice qué cambio deshace; al pulsarlo, una ventana lo muestra y pide confirmar, y `POST /deshacer` vuelve exactamente a como estaba. Solo un nivel: después de deshacer el botón desaparece. Si había una confirmación esperando en el chat, se descarta (la API también la borra). El cliente simulado guarda la misma copia antes de cada cambio para que el botón se pueda probar sin el back.
+
+## La conversación del asistente
+
+Cada mensaje del chat viaja con los últimos 7 mensajes que hay en pantalla (`MAX_HISTORIAL` en `App.tsx`, cortados en 500 caracteres): los del estudiante como `estudiante` y los del asistente como `asistente`. Así el asistente entiende correcciones (*miércoles 9 perdón*) y respuestas a lo que preguntó (*3 horas*). La conversación es el mismo estado de React que pinta el chat: no se guarda en el navegador ni en el servidor, y se pierde al recargar o salir.
+
 ## Seguir en otro dispositivo
 
 El botón *Seguir en otro dispositivo* (bajo el calendario) abre una ventana con el enlace `<dirección de la página>?id=<identificador>`, un botón *Copiar* y la advertencia de que quien tenga el enlace puede ver y cambiar el horario. Al abrir la página con `?id=` (`utils/enlace.ts`):
@@ -137,7 +145,7 @@ Dos botones bajo el calendario, junto a *Eliminar horario*. Ninguno pide cuenta 
 |---|---|
 | Al abrir la página (si hay identificador guardado) | `GET /estado` |
 | Generar mi horario | `POST /estudiantes` (solo la primera vez) y `POST /plan`; si responde `confirmar_reemplazo` se pide confirmación y se reenvía con `reemplazar: true` |
-| Mensaje en el chat u opción de una decisión | `POST /mensaje` |
+| Mensaje en el chat u opción de una decisión | `POST /mensaje` con `texto` y `historial` (los últimos 7 mensajes del chat) |
 | Aplicar cambios o Descartar | `POST /confirmacion` |
 | Arrastrar a un día y hora, o mover desde el menú | `POST /sesiones/mover` (con `hora_origen` y `hora_inicio`: solo se mueve ese bloque; al soltar sobre el encabezado del día se envía sin `hora_inicio` y va al inicio, a la mitad o al final del día según el tercio de la ventana de la actividad) |
 | Botón *Eliminar horario* (abajo a la derecha del calendario, con confirmación) | `DELETE /plan`; después el formulario queda vacío y sin horario, con el mismo identificador |
@@ -146,6 +154,7 @@ Dos botones bajo el calendario, junto a *Eliminar horario*. Ninguno pide cuenta 
 | Elegir las estrellas después de *Ya quedó* | `POST /retroalimentacion` con `estrellas` de 1 a 5 |
 | Botón "✓ Sí" o "✓ La hice", y "↺" o "Desmarcar como hecha" | `POST /sesiones/hecha` (con `hecha: true` o `false`), una llamada por cada sesión del bloque que ya empezó |
 | Abrir la página con `?id=` | Ninguna nueva: se adopta el identificador y se llama `GET /estado` |
+| Botón azul de la flecha (deshacer), con confirmación | `POST /deshacer` |
 
 ## Cosas que la API define y la interfaz respeta
 
@@ -158,4 +167,5 @@ Dos botones bajo el calendario, junto a *Eliminar horario*. Ninguno pide cuenta 
 - **Inactividad:** la API borra a quien no usa la página en 7 días. Si al abrir responde 404, el front avisa que el horario se eliminó por inactividad y empieza de nuevo.
 - **Tolerancia:** si el plan no cabe por poco, la API lo crea igual y manda un aviso por cada actividad con horas sin asignar; el front no calcula nada, muestra el aviso y el recuadro *Sin asignar*. El botón *Ejemplo con margen* del paso 1 arma un caso así para probarlo.
 - **Entregas urgentes:** una entrega con 1 o 2 días con tiempo de estudio se acepta con un aviso y queda en los primeros días. El front solo exige un día con disponibilidad antes de la entrega. El botón *Ejemplo urgente* del paso 1 arma un caso así.
+- **Deshacer:** solo el último cambio; crear el plan no se deshace. El botón se muestra solo si `/estado` trae `deshacer`.
 - **Límites:** 10 cambios por minuto y por estudiante (429) y 20 identificadores nuevos por IP y hora.
