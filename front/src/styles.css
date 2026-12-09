@@ -151,7 +151,7 @@ button.dia:hover{border-color:var(--azul)}
 .btn-suave{background:none;color:var(--texto-suave);padding:8px 12px;font-weight:600}
 .btn-chico{padding:8px 14px;font-size:13px}
 .btn:disabled{opacity:.45;cursor:not-allowed;box-shadow:none}
-.acciones{display:flex;justify-content:flex-end;gap:12px;margin:24px 0 8px;align-items:center}
+.acciones{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:12px;margin:24px 0 8px;align-items:center}
 .acciones .nota{font-size:13px;color:var(--texto-suave)}
 .errores{background:var(--durazno);border:1px solid var(--borde-durazno);border-radius:14px;padding:14px 18px;margin-top:16px;font-size:14px}
 .errores ul{margin:6px 0 0 18px}

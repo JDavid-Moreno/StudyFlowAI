@@ -234,6 +234,11 @@ def crear_app(config: Config | None = None, mlp: Predictor | None = None, llamar
         with servicio(x_estudiante_id) as s:
             return s.marcar_hecha(x_estudiante_id, Sesion(**cuerpo.model_dump(exclude={"hecha"})), cuerpo.hecha)
 
+    @app.post("/deshacer")
+    def deshacer(x_estudiante_id: str = Header()) -> Respuesta:
+        with servicio(x_estudiante_id) as s:
+            return s.deshacer(x_estudiante_id)
+
     @app.post("/retroalimentacion")
     def retroalimentacion(cuerpo: Calificacion, x_estudiante_id: str = Header()) -> Respuesta:
         with servicio(x_estudiante_id) as s:

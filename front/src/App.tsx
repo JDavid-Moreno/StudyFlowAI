@@ -296,6 +296,18 @@ export default function App() {
       toast(hecha ? `¡Bien! ${b.actividad} queda como hecha.` : `${b.actividad} ya no está marcada como hecha.`, 'ok');
     });
 
+  /** Botón Deshacer último cambio (el calendario ya pidió confirmación). Lo que esperaba confirmación en el chat se descarta. */
+  const deshacer = () =>
+    unaVez(async () => {
+      const r = await api.deshacer();
+      if (r.tipo === 'aplicada') {
+        borrarPendiente();
+        setMensajes((ms) => ms.map((m) => (m.activa ? { ...m, activa: false } : m)));
+        setAvisos([]);
+      }
+      procesar(r, 'calendario');
+    });
+
   /** Borra el plan en el servidor y deja la pantalla como la primera vez: formulario vacío y sin horario. */
   /** Botón ya quedó: guarda las estrellas (POST /retroalimentacion). Devuelve si se guardaron. */
   const calificar = async (estrellas: number) => {
@@ -382,6 +394,7 @@ export default function App() {
             onIntercambiar={intercambiar}
             onNoHecha={noHecha}
             onMarcarHecha={marcarHecha}
+            onDeshacer={deshacer}
             onEliminar={eliminar}
             onCalificar={calificar}
           />

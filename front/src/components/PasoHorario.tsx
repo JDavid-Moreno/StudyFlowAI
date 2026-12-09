@@ -27,6 +27,7 @@ interface Props {
   onIntercambiar: (a: Bloque, b: Bloque) => void;
   onNoHecha: (b: Bloque) => void;
   onMarcarHecha: (b: Bloque, hecha: boolean) => void;
+  onDeshacer: () => void;
   onEliminar: () => void;
   onCalificar: (estrellas: number) => Promise<boolean>;
 }
@@ -126,6 +127,20 @@ export function PasoHorario(p: Props) {
       contenido: <p>{b.actividad} · {etiquetaL(b.dia)} de {b.inicio} a {b.fin}. Intentaré reponer esas horas en otro hueco antes de la entrega.</p>,
       ok: 'Sí, reponerla',
       onOk: () => p.onNoHecha(b),
+    });
+
+  const pedirDeshacer = () =>
+    p.confirmar({
+      titulo: '¿Deshacer el último cambio?',
+      contenido: (
+        <>
+          <div className="cambio">{estado.deshacer}</div>
+          <p style={{ marginTop: 10 }}>Tu horario vuelve exactamente a como estaba antes de ese cambio. Solo se puede deshacer el último.</p>
+        </>
+      ),
+      ok: 'Deshacer',
+      cancelar: 'Volver',
+      onOk: p.onDeshacer,
     });
 
   const pedirEliminar = () =>
@@ -420,6 +435,7 @@ export function PasoHorario(p: Props) {
           </div>
 
           <div className="acciones">
+            {estado.deshacer && <button className="btn btn-sec" onClick={pedirDeshacer} title={estado.deshacer}>↶ Deshacer último cambio</button>}
             <button className="btn btn-sec" onClick={calendario}>Agregar a mi calendario</button>
             <button className="btn btn-sec" onClick={descargar}>Descargar PDF</button>
             {!modoSimulado && <button className="btn btn-sec" onClick={otroDispositivo}>Seguir en otro dispositivo</button>}

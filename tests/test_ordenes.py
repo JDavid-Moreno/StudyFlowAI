@@ -545,7 +545,8 @@ def test_primer_tercio_va_al_inicio(mlp):
     v = vigente_base(mlp)
     r = mover_chat(mlp, v, "Lectura", date(2026, 11, 3))
     assert r.tipo == "aplicada" and movida(r, "Lectura")[0] == time(18)
-    assert r.mensaje == "Listo: Lectura pasa al martes 3 de noviembre a las 18:00, al inicio de tu tiempo de estudio de ese día."
+    assert r.mensaje == ("Listo: Lectura pasa al martes 3 de noviembre a las 18:00, al inicio de tu tiempo de estudio de ese día. "
+                         "Como ahí había otras sesiones, reacomodé el resto de tu horario.")      # de 18:00 a 21:00 ya estaba lleno
     revisar(r.vigente, AHORA)
 
 
@@ -585,7 +586,7 @@ def test_con_hora_o_desde_el_calendario_no_cambia(mlp):
     """Con hora de destino se usa esa hora; con hora de origen y de destino (calendario) no se replanifica nada."""
     v = vigente_base(mlp)
     r = mover_chat(mlp, v, "Lectura", date(2026, 11, 10), hora_inicio=time(20))
-    assert r.tipo == "aplicada" and movida(r, "Lectura")[0] == time(20) and r.mensaje == "Listo, tu horario quedó actualizado."
+    assert r.tipo == "aplicada" and movida(r, "Lectura")[0] == time(20) and r.mensaje == "Listo: Lectura pasa al martes 10 de noviembre a las 20:00. El resto de tu horario no cambia."
     s = de(v, "Lectura")[0]
     d = aplicar(v, Orden(accion="mover_sesion", actividad="Lectura", dia_origen=s.dia, hora_origen=s.inicio,
                          dia_destino=date(2026, 11, 9), hora_inicio=time(18)), AHORA, mlp)
@@ -1008,3 +1009,73 @@ def test_el_recorte_deja_la_urgente(mlp):
     assert r.tipo == "decision"
     rec = proponer_recorte(r.decision, [], AHORA, mlp)
     assert rec.alcanza and [c.actividad for c in rec.cambios] == ["Taller"]
+
+
+# --- Paso 13.1: mover por chat sin reacomodar todo (fase 2) -----------------------------------------
+def igual(a: list[Sesion], b: list[Sesion]) -> bool:
+    """Las mismas sesiones, sin importar el orden."""
+    clave = lambda s: (s.dia, s.inicio, s.actividad)
+    return sorted(a, key=clave) == sorted(b, key=clave)
+
+
+def sin(v: PlanVigente, quitar: Sesion) -> list[Sesion]:
+    return [s for s in v.horario.sesiones if s != quitar]
+
+
+def test_chat_con_hora_en_hueco_libre_solo_mueve_eso(mlp):
+    """El caso de la prueba con Docker: la lectura del viernes al lunes 9 a las 18:00 (vacío). Nada más cambia."""
+    v = vigente_fijo(mlp)
+    lectura = next(s for s in de(v, "Lectura") if s.dia == date(2026, 11, 6))
+    r = aplicar(v, Orden(accion="mover_sesion", actividad="Lectura", dia_origen=lectura.dia, dia_destino=date(2026, 11, 9),
+                         hora_inicio=time(18)), AHORA, mlp)
+    assert r.tipo == "aplicada" and r.mensaje == "Listo: Lectura pasa al lunes 9 de noviembre a las 18:00. El resto de tu horario no cambia."
+    nueva = Sesion(actividad="Lectura", dia=date(2026, 11, 9), inicio=time(18), fin=time(18, 30))
+    assert igual(r.vigente.horario.sesiones, sin(v, lectura) + [nueva]) and r.vigente.fijadas == [nueva]
+    revisar(r.vigente, AHORA)
+
+
+def test_chat_sin_hora_en_hueco_libre_solo_mueve_eso(mlp):
+    """Sin hora, el jueves 5 (segundo tercio de la lectura) tiene el parcial de 18:00 a 19:00: la lectura queda en la mitad libre, sin reacomodar nada."""
+    v = vigente_fijo(mlp)
+    lectura = next(s for s in de(v, "Lectura") if s.dia == date(2026, 11, 6))
+    r = aplicar(v, Orden(accion="mover_sesion", actividad="Lectura", dia_origen=lectura.dia, dia_destino=date(2026, 11, 5)), AHORA, mlp)
+    assert r.tipo == "aplicada" and "a la mitad" in r.mensaje and r.mensaje.endswith("El resto de tu horario no cambia.")
+    nueva = r.vigente.fijadas[0]
+    assert nueva.dia == date(2026, 11, 5) and nueva.inicio >= time(19) and igual(r.vigente.horario.sesiones, sin(v, lectura) + [nueva])
+    revisar(r.vigente, AHORA)
+
+
+def test_si_choca_reacomoda_y_lo_dice(mlp):
+    """A las 18:00 del martes 3 está el parcial: la lectura queda fijada ahí y lo demás se replanifica, con el aviso."""
+    v = vigente_fijo(mlp)
+    lectura = next(s for s in de(v, "Lectura") if s.dia == date(2026, 11, 6))
+    r = aplicar(v, Orden(accion="mover_sesion", actividad="Lectura", dia_origen=lectura.dia, dia_destino=date(2026, 11, 3),
+                         hora_inicio=time(18)), AHORA, mlp)
+    assert r.tipo == "aplicada" and r.mensaje.endswith("Como ahí había otras sesiones, reacomodé el resto de tu horario.")
+    assert Sesion(actividad="Lectura", dia=date(2026, 11, 3), inicio=time(18), fin=time(18, 30)) in r.vigente.fijadas
+    revisar(r.vigente, AHORA)
+
+
+def test_el_calendario_sigue_igual(mlp):
+    """Con hora de origen y de destino: libre, se mueve con el mensaje de siempre; ocupado, se rechaza sin reacomodar."""
+    v = vigente_fijo(mlp)
+    lectura = next(s for s in de(v, "Lectura") if s.dia == date(2026, 11, 6))
+    libre = aplicar(v, Orden(accion="mover_sesion", actividad="Lectura", dia_origen=lectura.dia, hora_origen=lectura.inicio,
+                             dia_destino=date(2026, 11, 9), hora_inicio=time(20)), AHORA, mlp)
+    assert libre.tipo == "aplicada" and libre.mensaje == "Listo: Lectura pasa al lunes 9 de noviembre a las 20:00."
+    ocupado = aplicar(v, Orden(accion="mover_sesion", actividad="Lectura", dia_origen=lectura.dia, hora_origen=lectura.inicio,
+                               dia_destino=date(2026, 11, 3), hora_inicio=time(18)), AHORA, mlp)
+    assert ocupado.tipo == "rechazada" and "No cabe" in ocupado.mensaje
+
+
+def test_el_maximo_diario_se_cuenta_con_lo_que_queda(mlp):
+    """Con máximo de 1 h por día, el lunes 9 vacío sí recibe la lectura; el martes 3 (ya tiene 3 h) no, ni reacomodando."""
+    v = vigente_fijo(mlp)
+    v = v.model_copy(update={"plan": v.plan.model_copy(update={"max_horas_dia": 3})})
+    lectura = next(s for s in de(v, "Lectura") if s.dia == date(2026, 11, 6))
+    ok = aplicar(v, Orden(accion="mover_sesion", actividad="Lectura", dia_origen=lectura.dia, dia_destino=date(2026, 11, 9),
+                          hora_inicio=time(18)), AHORA, mlp)
+    assert ok.tipo == "aplicada" and ok.mensaje.endswith("no cambia.")
+    lleno = aplicar(v, Orden(accion="mover_sesion", actividad="Lectura", dia_origen=lectura.dia, hora_origen=lectura.inicio,
+                             dia_destino=date(2026, 11, 3), hora_inicio=time(18)), AHORA, mlp)
+    assert lleno.tipo == "rechazada" and "máximo" in lleno.mensaje

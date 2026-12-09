@@ -75,6 +75,8 @@ export interface Estado {
   calificacion: number | null;
   /** Sesiones del horario que el estudiante confirmó como hechas. */
   hechas: Sesion[];
+  /** El último cambio, si se puede deshacer (solo uno); null si no hay. */
+  deshacer: string | null;
 }
 
 export type TipoRespuesta =
@@ -129,6 +131,8 @@ export interface ClienteApi {
   noHecha(sesion: Sesion): Promise<Respuesta>;
   /** Confirma (o con hecha=false desmarca) una sesión que ya empezó. No cambia el horario. */
   marcarHecha(sesion: Sesion, hecha: boolean): Promise<Respuesta>;
+  /** Vuelve exactamente a como estaba el horario antes del último cambio. Solo un nivel. */
+  deshacer(): Promise<Respuesta>;
   /** Borra el plan, el horario y lo pendiente; el identificador se conserva. */
   eliminarPlan(): Promise<Respuesta>;
   /** Califica el plan vigente con 1 a 5 estrellas; una por plan (si ya había una, se reemplaza). */

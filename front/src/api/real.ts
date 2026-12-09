@@ -57,6 +57,7 @@ export function normalizarEstado(e: Estado): Estado {
     bloques: e.bloques.map(normSesion),
     fijadas: e.fijadas.map(normSesion),
     hechas: (e.hechas ?? []).map(normSesion),
+    deshacer: e.deshacer ?? null,
   };
 }
 const normRespuesta = (r: Respuesta): Respuesta => ({ ...r, estado: normalizarEstado(r.estado) });
@@ -106,7 +107,7 @@ async function accion(ruta: string, cuerpo: unknown, metodo: 'POST' | 'DELETE' =
   return normRespuesta(await pedir<Respuesta>(metodo, ruta, cuerpo, id));
 }
 
-const VACIO: Estado = { plan: null, horario: null, bloques: [], fijadas: [], decision: null, calificacion: null, hechas: [] };
+const VACIO: Estado = { plan: null, horario: null, bloques: [], fijadas: [], decision: null, calificacion: null, hechas: [], deshacer: null };
 
 export const apiReal: ClienteApi = {
   async estado() {
@@ -122,5 +123,6 @@ export const apiReal: ClienteApi = {
   eliminarPlan: () => accion('/plan', undefined, 'DELETE'),
   calificar: (estrellas: number) => accion('/retroalimentacion', { estrellas }),
   noHecha: (s: Sesion) => accion('/sesiones/no-hecha', { actividad: s.actividad, dia: s.dia, inicio: s.inicio, fin: s.fin }),
+  deshacer: () => accion('/deshacer', undefined),
   marcarHecha: (s: Sesion, hecha: boolean) => accion('/sesiones/hecha', { actividad: s.actividad, dia: s.dia, inicio: s.inicio, fin: s.fin, hecha }),
 };

@@ -7,7 +7,7 @@ from conftest import LLMGuion, PredictorFijo, act, dias, f, plan
 from studyflow.asignacion import Sesion
 from studyflow.models import PlanEntrada
 from studyflow.persistencia import conectar, leer_propuesta, tomar_orden_pendiente
-from studyflow.servicio import AVISO_REEMPLAZO, CIERRE, CREADO, Servicio
+from studyflow.servicio import AVISO_REEMPLAZO, CIERRE, CREADO, DESHECHO, SIN_DESHACER, Servicio
 
 AHORA = datetime(2026, 11, 2, 8, 0)      # lunes, antes de la primera franja
 HOY = AHORA.date()
@@ -268,6 +268,33 @@ def test_no_hecha_quita_la_marca(con):
     noche.marcar_hecha(e, primera)
     r = noche.no_hecha(e, primera)
     assert r.tipo == "aplicada" and r.estado.hechas == []
+
+
+def test_deshacer_vuelve_exactamente_al_estado_anterior(con):
+    """Crear el plan no se deshace; un cambio sí, y deshacer deja el plan, el horario y las fijadas como estaban. Solo un nivel."""
+    e, s = con_plan(con)
+    assert s.estado(e).deshacer is None and s.deshacer(e).mensaje == SIN_DESHACER
+    antes = s.estado(e)
+    taller = next(x for x in antes.horario.sesiones if x.actividad == "Taller" and x.dia > HOY)
+    r = s.mover(e, "Taller", taller.dia, HOY + timedelta(days=3), time(19), hora_origen=taller.inicio)
+    assert r.tipo == "aplicada" and r.estado.deshacer == r.mensaje and r.estado.horario != antes.horario
+    d = s.deshacer(e)
+    assert d.tipo == "aplicada" and d.mensaje == DESHECHO and d.texto_horario == CIERRE
+    assert (d.estado.plan, d.estado.horario, d.estado.fijadas) == (antes.plan, antes.horario, antes.fijadas) and d.estado.deshacer is None
+    otra = s.deshacer(e)
+    assert otra.tipo == "rechazada" and otra.mensaje == SIN_DESHACER and otra.estado.horario == antes.horario
+
+
+def test_deshacer_descarta_lo_pendiente_y_un_plan_nuevo_lo_borra(con):
+    """Lo que esperaba confirmación hablaba del horario que se deshace: se descarta. Un plan nuevo empieza sin nada que deshacer."""
+    e, s = con_plan(con)
+    s.intercambiar(e, HOY + timedelta(days=3), time(18), HOY, time(20))
+    s2, _ = servicio(con, BLOQUEO_LARGO)
+    assert s2.mensaje(e, "no puedo").tipo == "confirmacion"
+    assert s.deshacer(e).tipo == "aplicada" and tomar_orden_pendiente(con, e) is None
+    s.intercambiar(e, HOY + timedelta(days=3), time(18), HOY, time(20))
+    assert s.estado(e).deshacer is not None
+    assert s.crear_plan(e, plan_base(), reemplazar=True).estado.deshacer is None
 
 
 def test_eliminar_plan_deja_el_estado_vacio(con):
