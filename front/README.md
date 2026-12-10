@@ -126,7 +126,7 @@ El botón *Seguir en otro dispositivo* (bajo el calendario) abre una ventana con
 - Si el navegador no tenía identificador, o es el mismo, se adopta y se carga el horario.
 - Si tenía otro, se pregunta: *Abrir el del enlace* (lo adopta y recarga) o *Quedarme con el actual*.
 
-Con el cliente simulado el botón no aparece, porque no hay identificador. En local se puede probar abriendo el enlace en otro navegador del mismo computador; en el celular, cuando la página esté desplegada.
+Con el cliente simulado el botón no aparece, porque no hay identificador. En local se puede probar abriendo el enlace en otro navegador del mismo computador. En la versión desplegada se probó del computador al celular.
 
 ## Aviso de privacidad
 

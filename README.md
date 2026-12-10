@@ -2,7 +2,7 @@
 
 StudyFlow AI es un generador adaptativo de horarios de estudio. Combina un modelo de lenguaje (LLM) que procesa las instrucciones del estudiante, con una red neuronal (MLP) que prioriza y distribuye el trabajo. Finalmente, una capa determinista asigna las sesiones respetando fechas límite y disponibilidad.
 
-Proyecto del curso PTIA.
+Proyecto del curso PTIA. Desplegado en Azure Container Apps (ver *Despliegue en Azure*; normalmente está apagado).
 
 ## Flujo del sistema
 
@@ -15,15 +15,16 @@ El LLM aparece en dos puntos (entender el mensaje y contar el horario) y en ning
 
 | Componente                  | Qué hace                                                                                                  | Estado                                      |
 |-----------------------------|-----------------------------------------------------------------------------------------------------------|---------------------------------------------|
-| LLM intérprete              | Convierte el mensaje del estudiante en una orden de un menú cerrado de 13 acciones                        | **Hecho** (`studyflow/`, probado con OpenAI) |
+| LLM intérprete              | Convierte el mensaje del estudiante (con los últimos mensajes de la conversación) en una orden de un menú cerrado de 14 acciones | **Hecho** (`studyflow/`, probado con OpenAI) |
 | Capa de órdenes             | Aplica cada orden confirmada al plan vigente y recalcula solo lo pendiente; si no cabe, abre una decisión | **Hecho** (`studyflow/ordenes.py`)            |
 | Validador                   | Revisa la forma de los datos (Pydantic) y que las horas quepan antes de cada fecha límite                 | **Hecho** (`studyflow/`)                    |
 | **MLP**                     | Una red, dos salidas: prioridad de cada actividad y reparto del trabajo en inicio, medio y final          | **Hecho**, entrenado en `modelos/`; se usa desde `studyflow/mlp.py` |
 | Capa de asignación          | Coloca las sesiones en el calendario de forma determinista                                                | **Hecho** (`studyflow/`)                    |
 | Validador de salida + LLM redactor | Cuenta en lenguaje natural lo que el estudiante consulta y comprueba que el texto no invente nada   | **Hecho** (`studyflow/`, probado con OpenAI) |
-| Persistencia (SQLite)       | Guarda por estudiante su plan, el horario vigente (con las sesiones que fijó), la orden que espera confirmación, la decisión pendiente y la calificación de cada horario (sin datos del estudiante); es una capa aparte del flujo | **Hecho** (`studyflow/persistencia.py`) |
-| API (FastAPI)               | Une todas las capas y las expone al front: crear el plan, chat, confirmación, mover e intercambiar bloques | **Hecho** (`studyflow/api.py`, `studyflow/servicio.py`) |
+| Persistencia (SQLite)       | Guarda por estudiante su plan, el horario vigente (con las sesiones que fijó), la orden que espera confirmación, la decisión pendiente, las sesiones hechas, la copia para deshacer y la calificación de cada horario (sin datos del estudiante); es una capa aparte del flujo | **Hecho** (`studyflow/persistencia.py`) |
+| API (FastAPI)               | Une todas las capas y las expone al front: crear el plan, chat, confirmación, mover e intercambiar bloques, deshacer, sesiones hechas y calificación | **Hecho** (`studyflow/api.py`, `studyflow/servicio.py`) |
 | Interfaz (front)            | Página web sin login: formulario de tres pasos, calendario semanal editable y asistente de chat           | **Hecho** (`front/`, React + TypeScript + Vite) |
+| Despliegue                  | Una sola imagen Docker (API y front) en Azure Container Apps, con la base en Azure Files                   | **Hecho** (`Dockerfile`, ver *Despliegue en Azure*) |
 
 Cada capa se desarrolló y se probó por completo en su propio notebook, y su código ya está mudado al paquete `studyflow/` con sus pruebas en `tests/` (incluidas las del flujo completo, de punta a punta). Sobre ellas está la API (FastAPI) y, encima de la API, el front (`front/`), la interfaz que usa el estudiante. Ambos tienen su propia sección.
 
@@ -184,7 +185,7 @@ Lo que el estudiante mueve o intercambia queda fijado y la replanificación no l
 
 **Aviso de privacidad:** al entrar, un banner abajo resume qué se guarda (plan y horario con un identificador anónimo, sin cuenta; borrado a los 7 días sin uso; mensajes y nombres de actividades que pasan por OpenAI; calificaciones anónimas), con *Ver más* y el botón **Estoy de acuerdo**. Sin aceptarlo no se puede crear el horario. La aceptación se guarda en el navegador y el pie de página tiene un enlace para releerlo.
 
-**Seguir en otro dispositivo:** un botón bajo el calendario muestra un enlace con el identificador (`?id=...`) para copiarlo y abrir el mismo horario en el celular u otro computador, con la advertencia de que quien lo tenga puede verlo y cambiarlo. Al abrirlo, el front adopta ese identificador y lo quita de la dirección; si el navegador ya tenía otro horario, pregunta cuál conservar. Con el cliente simulado el botón no aparece. Se probará en el despliegue, cuando la página tenga una dirección pública.
+**Seguir en otro dispositivo:** un botón bajo el calendario muestra un enlace con el identificador (`?id=...`) para copiarlo y abrir el mismo horario en el celular u otro computador, con la advertencia de que quien lo tenga puede verlo y cambiarlo. Al abrirlo, el front adopta ese identificador y lo quita de la dirección; si el navegador ya tenía otro horario, pregunta cuál conservar. Con el cliente simulado el botón no aparece. Probado en la versión desplegada, del computador al celular.
 
 **Llevarse el horario** (botones bajo el calendario, sin cuenta y sin pasar por el servidor):
 
@@ -375,65 +376,97 @@ La página queda en `http://localhost:8000` (no en 5173) y `http://localhost:800
 
 ## Despliegue en Azure
 
-La imagen se publica en **GitHub Container Registry** y corre en **Azure Container Apps** con **una réplica siempre encendida** (mínimo y máximo 1: la API debe ser un solo proceso y así los límites en memoria, como el tope diario del LLM, no se reinician a cada rato). La base SQLite vive en un volumen de **Azure Files** montado con `nobrl`, porque los bloqueos de archivos de SMB no se llevan bien con SQLite. Más adelante se puede pasar a PostgreSQL.
+**Desplegado en** `https://studyflow.orangesmoke-71778a15.canadacentral.azurecontainerapps.io` (Azure Container Apps, región `canadacentral`, con la suscripción *Azure for Students*). Normalmente está **apagado** para no gastar créditos; ver *Apagar y encender* abajo.
 
-Lo que se despliega sale de `main`, con una etiqueta de versión que también lleva la imagen.
+La imagen se publica en **GitHub Container Registry** y corre en **Azure Container Apps** con **una réplica** (mínimo y máximo 1: la API debe ser un solo proceso y así los límites en memoria, como el tope diario del LLM, no se reinician a cada rato). La base SQLite vive en un volumen de **Azure Files** montado con `nobrl`, porque los bloqueos de archivos de SMB no se llevan bien con SQLite. Más adelante se puede pasar a PostgreSQL. Lo que se despliega sale de `main`, con una etiqueta de versión (`v1.0`) que también lleva la imagen.
 
-1. **Publicar la imagen** (Azure corre en `amd64`; en un Mac con Apple Silicon hay que pedir esa plataforma). Hace falta un token de GitHub con `write:packages`:
+**Tres cosas que aprendimos al desplegar:**
+
+- **Regiones de Azure for Students:** la suscripción solo deja crear recursos en unas pocas regiones (en esta cuenta: `northcentralus`, `chilecentral`, `canadacentral`, `francecentral` y `spaincentral`); en otra sale `RequestDisallowedByAzure`. Se ven con `az policy assignment list --query "[].{nombre:displayName, parametros:parameters}" -o json`. En `northcentralus` el entorno se quedó atascado creándose, así que se usó `canadacentral`.
+- **El entorno no puede ser *express*:** si no se indica el tipo, la CLI ahora crea un entorno *express*, que no permite montar Azure Files (`ExpressEnvironmentResourceNotSupported`). Por eso se crea con `--environment-mode ConsumptionOnly` (pago por uso).
+- **El YAML no acepta tabulaciones:** al editar `app.yaml` con TextEdit quedó un tab invisible y la CLI lo rechazó. `sed -i '' -E $'s/[ \t]+$//' app.yaml` lo limpia.
+
+1. **Publicar la imagen** (Azure corre en `amd64`; en un Mac con Apple Silicon hay que pedir esa plataforma; el nombre va en minúsculas). Hace falta un token *classic* de GitHub con `write:packages`:
 
 ```bash
 echo <TOKEN> | docker login ghcr.io -u <usuario-github> --password-stdin
-docker buildx build --platform linux/amd64 -t ghcr.io/<usuario-github>/studyflow:v1.0 --push .
+docker buildx build --platform linux/amd64 -t ghcr.io/<usuario-github-en-minusculas>/studyflow:v1.0 --push .
+docker buildx imagetools inspect ghcr.io/<usuario-github-en-minusculas>/studyflow:v1.0   # debe decir linux/amd64
 ```
 
 2. **Grupo, entorno y almacenamiento:**
 
 ```bash
-az login
+az login                                   # con la cuenta que tiene la suscripción
+az account set --subscription "Azure for Students"
 az extension add --name containerapp --upgrade
-az provider register --namespace Microsoft.App
-az provider register --namespace Microsoft.OperationalInsights
-RG=rg-studyflow; LOC=eastus; ENV=env-studyflow; APP=studyflow; SA=ststudyflow$RANDOM
+az provider register --namespace Microsoft.App --wait
+az provider register --namespace Microsoft.OperationalInsights --wait
+az provider register --namespace Microsoft.Storage --wait
+RG=rg-studyflow-ca; LOC=canadacentral; ENV=env-studyflow; APP=studyflow; SA=ststudyflow$RANDOM
 az group create -n $RG -l $LOC
-az containerapp env create -n $ENV -g $RG -l $LOC
-az storage account create -n $SA -g $RG -l $LOC --sku Standard_LRS --kind StorageV2
+az containerapp env create -n $ENV -g $RG -l $LOC --environment-mode ConsumptionOnly
+az storage account create -n $SA -g $RG -l $LOC --sku Standard_LRS --kind StorageV2 --min-tls-version TLS1_2
 az storage share-rm create -g $RG --storage-account $SA -n datos --quota 1
 KEY=$(az storage account keys list -g $RG -n $SA --query "[0].value" -o tsv)
 az containerapp env storage set -n $ENV -g $RG --storage-name datos --azure-file-account-name $SA \
   --azure-file-account-key $KEY --azure-file-share-name datos --access-mode ReadWrite
 ```
 
-3. **La app** (la clave de OpenAI va como secreto, nunca en la imagen; el registro se lee con un token aparte que solo tenga `read:packages`):
+3. **La app.** La clave de OpenAI va como secreto, nunca en la imagen, y se lee del `.env` para no copiarla a mano; el registro se lee con un token aparte que solo tenga `read:packages`:
 
 ```bash
-az containerapp create -n $APP -g $RG --environment $ENV --image ghcr.io/<usuario-github>/studyflow:v1.0 \
-  --registry-server ghcr.io --registry-username <usuario-github> --registry-password <TOKEN-read-packages> \
+OPENAI_KEY=$(grep '^OPENAI_API_KEY=' .env | cut -d= -f2- | tr -d '\r')
+read -s "GHCR_PULL?Token de GitHub (read:packages): "; echo
+az containerapp create -n $APP -g $RG --environment $ENV --image ghcr.io/<usuario-github-en-minusculas>/studyflow:v1.0 \
+  --registry-server ghcr.io --registry-username <usuario-github> --registry-password "$GHCR_PULL" \
   --target-port 8000 --ingress external --cpu 0.25 --memory 0.5Gi \
   --min-replicas 1 --max-replicas 1 --revisions-mode single \
-  --secrets openai-key=<CLAVE_OPENAI> \
-  --env-vars OPENAI_API_KEY=secretref:openai-key OPENAI_MODEL=gpt-6-luna OPENAI_REASONING_EFFORT=low LIMITE_LLM_DIA=500
+  --secrets openai-key="$OPENAI_KEY" \
+  --env-vars OPENAI_API_KEY=secretref:openai-key LLM_PROVIDER=openai OPENAI_MODEL=gpt-6-luna OPENAI_REASONING_EFFORT=low \
+             OPENAI_MAX_TOKENS_SALIDA=4000 LLM_TIMEOUT_SEGUNDOS=90 LIMITE_PETICIONES_MIN=10 LIMITE_ESTUDIANTES_IP_HORA=20 \
+             LIMITE_LLM_DIA=500 STUDYFLOW_DIAS_INACTIVO=7
 ```
 
-4. **El volumen de la base**, que solo se configura con YAML. Con `az containerapp show -n $APP -g $RG -o yaml > app.yaml`, en `properties.template` se agrega:
+4. **El volumen de la base**, que solo se configura con YAML. Con `az containerapp show -n $APP -g $RG -o yaml > app.yaml` (fuera del repositorio), dentro de `properties.template` se agrega el volumen al nivel de `containers:` y el montaje dentro del contenedor, al nivel de `image:` y `resources:`, siempre con espacios:
 
 ```yaml
+    containers:
+    - image: ...                  # lo demás del contenedor queda igual
+      name: studyflow
+      volumeMounts:
+      - volumeName: datos
+        mountPath: /datos
+      resources: ...
     volumes:
     - name: datos
       storageName: datos
       storageType: AzureFile
       mountOptions: "uid=1000,gid=1000,nobrl,file_mode=0600,dir_mode=0700"
-    containers:
-    - name: studyflow            # lo demás del contenedor queda igual
-      volumeMounts:
-      - volumeName: datos
-        mountPath: /datos
 ```
 
-y se aplica con `az containerapp update -n $APP -g $RG --yaml app.yaml`. `uid=1000,gid=1000` deja escribir al usuario de la imagen. `app.yaml` no se sube al repositorio.
+y se aplica con `az containerapp update -n $APP -g $RG --yaml app.yaml`. `uid=1000,gid=1000` deja escribir al usuario de la imagen. `app.yaml` se borra al terminar.
 
-5. **Comprobar:** `az containerapp show -n $APP -g $RG --query properties.configuration.ingress.fqdn -o tsv` da la dirección; `https://<dirección>/salud` y luego la página. Los registros se ven con `az containerapp logs show -n $APP -g $RG --follow`.
+5. **Comprobar:** `az containerapp show -n $APP -g $RG --query properties.configuration.ingress.fqdn -o tsv` da la dirección; `https://<dirección>/salud` responde con la hora de Bogotá, y `az storage file list --account-name $SA --account-key $KEY --share-name datos -o table` muestra `studyflow.db` (la base ya está en Azure Files). Los registros se ven con `az containerapp logs show -n $APP -g $RG --follow`. Se probó de punta a punta: crear el horario, el chat con el LLM, deshacer, que el horario siga después de reiniciar la app y *Seguir en otro dispositivo* desde el celular.
 
-**Una versión nueva:** se publica `:v1.1` con el mismo `buildx` y se cambia con `az containerapp update -n $APP -g $RG --image ghcr.io/<usuario-github>/studyflow:v1.1`. **Costo:** con 0,25 vCPU y 0,5 GiB siempre encendida, lo que pasa de la cuota gratuita mensual de Container Apps es del orden de unos pocos dólares al mes (casi todo el tiempo la réplica está quieta y se cobra a la tarifa reducida). `az group delete -n $RG` borra todo y deja de cobrar.
+**Apagar y encender.** Desactivar la revisión detiene la app y su cobro de cómputo, y conserva la configuración, los secretos y la base:
+
+```bash
+RG=rg-studyflow-ca; APP=studyflow
+REV=$(az containerapp revision list -n $APP -g $RG --query "[0].name" -o tsv)
+az containerapp revision deactivate -n $APP -g $RG --revision $REV    # apagar
+az containerapp revision activate -n $APP -g $RG --revision $REV      # encender (responde en uno o dos minutos)
+```
+
+Apagada solo cuestan la cuenta de almacenamiento y los registros, centavos al mes. Al encenderla, la API borra a los estudiantes que lleven más de `STUDYFLOW_DIAS_INACTIVO` días sin usarla.
+
+**Otras tareas:**
+
+- **Versión nueva:** se publica `:v1.1` con el mismo `buildx` y se cambia con `az containerapp update -n $APP -g $RG --image ghcr.io/<usuario-github-en-minusculas>/studyflow:v1.1`.
+- **Cambiar la clave de OpenAI:** `az containerapp secret set -n $APP -g $RG --secrets openai-key="$OPENAI_KEY"` y reiniciar la revisión con `az containerapp revision restart -n $APP -g $RG --revision $REV`.
+- **Token de GitHub vencido:** `az containerapp registry set -n $APP -g $RG --server ghcr.io --username <usuario-github> --password <TOKEN-nuevo>`.
+- **Costo encendida:** con 0,25 vCPU y 0,5 GiB, unos pocos dólares al mes por encima de la cuota gratuita de Container Apps (casi todo el tiempo la réplica está quieta y se cobra a la tarifa reducida). Conviene una alerta en *Cost Management* → *Budgets*.
+- **Borrar todo:** `az group delete -n $RG --yes --no-wait` deja de cobrar por completo.
 
 ## Pruebas
 
@@ -453,7 +486,7 @@ El resultado esperado es `446 passed, 49 deselected`. Los 49 `deselected` no son
 | `test_disponibilidad.py`    | Capacidad efectiva por día                                                                           |
 | `test_validador.py`         | Las reglas de coherencia, con 20 casos, la tolerancia con 14 casos alrededor de cada escalón y las entregas urgentes con 11 casos (0, 1, 2 y 3 días, día vacío en medio, junto con R1) |
 | `test_asignacion.py`        | Funciones auxiliares, 17 casos, el desvío de las urgentes y 1732 planes aleatorios que no violan ninguna restricción |
-| `test_llm.py`, `test_interprete.py`, `test_redactor.py` | Cliente, intérprete (36 casos que cubren las 13 acciones, rangos de varios días, mover un solo bloque, decisiones pendientes y puertas de seguridad, y 8 pruebas del contexto del plan: el número del día, el prompt con las entregas y los días, y actividades por una parte del nombre; deshacer, la conversación previa y el día siguiente) y redactor, todo con un LLM simulado |
+| `test_llm.py`, `test_interprete.py`, `test_redactor.py` | Cliente, intérprete (36 casos que cubren las 13 acciones de la fase 1, rangos de varios días, mover un solo bloque, decisiones pendientes y puertas de seguridad, y 8 pruebas del contexto del plan: el número del día, el prompt con las entregas y los días, y actividades por una parte del nombre; deshacer, la conversación previa y el día siguiente) y redactor, todo con un LLM simulado |
 | `test_mlp.py`               | Entradas del MLP calculadas a mano, predicciones con los pesos guardados y que NumPy da lo mismo que Keras |
 | `test_persistencia.py`      | Esquema, guardar y cargar el plan, reemplazo, sesiones fijadas, transacción que se deshace si algo falla, órdenes y decisiones pendientes, borrado de inactivos, sesiones hechas, la copia para deshacer y 874 planes aleatorios (con fijadas) que se guardan y recuperan sin diferencias |
 | `test_retroalimentacion.py` | Retroalimentación: reparto por tramos, entradas del MLP con una urgente, filas sin nombres, una calificación por plan y que no se liga al estudiante |
@@ -552,12 +585,12 @@ Las secciones de arriba describen el sistema tal como está hoy: cada punto de e
 | 10    | Revisión antes del despliegue            | Todos los notebooks corren completos; el MLP se calcula con NumPy y TensorFlow queda solo para entrenar; aviso de privacidad; prueba de humo del front con Playwright; el chat ya no narra el horario creado o cambiado; los estudiantes sin uso en 7 días se borran. | **Hecho** |
 | 11    | Llevarse el horario                      | *Descargar PDF* con el diseño de la página (una hoja por semana, solo las horas con sesiones) y *Agregar a mi calendario* con un archivo `.ics`, los dos sin cuenta. | **Hecho** |
 | 12    | Seguimiento del avance                   | En el calendario, **✓ Sí** marca como hecha una sesión que ya empezó (sin cambiar el horario) y debajo la tarjeta *Tu avance* muestra las horas hechas por actividad, lo que falta confirmar, la entrega y la racha de días. | **Hecho** |
-| 13    | Seguir en otro dispositivo               | Un enlace con el identificador del estudiante para abrir el mismo horario en otro dispositivo, sin cuenta. Hecho en el front; se prueba en el despliegue. | **Hecho** (falta probar desplegado) |
+| 13    | Seguir en otro dispositivo               | Un enlace con el identificador del estudiante para abrir el mismo horario en otro dispositivo, sin cuenta. Probado desplegado, del computador al celular. | **Hecho** |
 | 14    | Docker                                   | Una sola imagen (front compilado más la API, dependencias de producción, usuario sin privilegios, un proceso, IP real detrás del proxy) que se prueba en local con un volumen para la base. | **Hecho** |
 | 15    | Mover por chat sin reacomodar todo       | Antes, mover por chat replanificaba todo lo no fijado y una orden pequeña reacomodaba medio horario. Ahora, si el bloque cabe en un hueco libre del destino, se mueve solo eso; si choca, se reacomoda y el mensaje lo dice. | **Hecho** |
 | 16    | Deshacer el último cambio                | Antes de cada cambio se guarda una copia del plan; el botón azul de la flecha (arriba a la izquierda del calendario) o el chat (*déjalo como estaba*) la restauran tal cual. Solo un nivel: volver al principio es crear el horario de nuevo. | **Hecho** |
 | 17    | El asistente recuerda la conversación    | El chat manda sus últimos 7 mensajes con cada mensaje, así que entiende correcciones y respuestas; no se guardan y se pierden al recargar. Además entiende *al día siguiente* del día de origen. | **Hecho** |
-| 18    | Despliegue en Azure                      | GitHub Container Registry y Azure Container Apps con una réplica siempre encendida y la base en Azure Files (ver Despliegue en Azure). | En curso |
+| 18    | Despliegue en Azure                      | GitHub Container Registry y Azure Container Apps (`canadacentral`, entorno `ConsumptionOnly`, una réplica) con la base en Azure Files; se apaga y enciende con un comando (ver Despliegue en Azure). | **Hecho** |
 
 El MLP se volvió a entrenar al correr todos los notebooks: las métricas quedaron prácticamente iguales (ver la tabla de la red) y el sistema usa los pesos nuevos.
 
